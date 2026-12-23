@@ -6,13 +6,15 @@ A small native Rust/egui Windows desktop application that turns output emitted b
 
 ## Version 0.2.2
 
-- Drain paused output before newer events when resuming.
-- Bound the inter-thread event channel.
-- Use a shared per-frame event-processing budget to help keep the UI responsive.
-- Clear visible, paused, and currently queued feed entries.
-- Keep raw-event selection aligned when the oldest retained line is evicted.
-- Avoid blocking stdout/stderr reader threads when the event queue is full; count lines that could not be queued separately.
-- Add regression tests for terminal escape sequences and nested JSON results.
+- Drain paused output before newer events when resuming, with one shared per-frame event budget.
+- Bound the event channel, paused backlog, retained history, raw line size, and formatted output size.
+- Read stdout/stderr incrementally so a single oversized line cannot allocate an unbounded buffer.
+- Isolate process events by session so late output from an older process cannot contaminate a restarted session.
+- Cache filter results needed per line and calculate visible indices once per frame.
+- Keep selected-event indexing stable as retained history is evicted.
+- Count capture drops separately from retained/paused history evictions.
+- Improve filter clearing, copy feedback, and local-command safety guidance.
+- Add regression tests for ANSI handling, JSON formatting, queue pressure, oversized lines, and terminal status delivery.
 
 ## Version 0.2.1
 
