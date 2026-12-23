@@ -1,6 +1,6 @@
 [package]
 name = "desktop-commander-console"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 description = "Readable activity monitor for Desktop Commander agent output"
 license = "MIT"
