@@ -291,7 +291,7 @@ impl eframe::App for ConsoleApp {
                 ui.label(RichText::new("STATUS").size(10.0).strong().color(MUTED));
                 ui.label(RichText::new(&self.status).size(11.5).color(TEXT));
                 ui.add_space(8.0);
-                ui.horizontal(|ui| { ui.label(RichText::new("Captured").color(MUTED)); ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| { ui.label(RichText::new(self.total_received.to_string()).strong().color(TEXT)); }); });
+                ui.horizontal(|ui| { ui.label(RichText::new("Processed lines").color(MUTED)); ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| { ui.label(RichText::new(self.total_received.to_string()).strong().color(TEXT)); }); });
                 ui.horizontal(|ui| { ui.label(RichText::new("Retained").color(MUTED)); ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| { ui.label(RichText::new(self.lines.len().to_string()).strong().color(TEXT)); }); });
                 if self.dropped_lines > 0 { ui.label(RichText::new(format!("{} retained/paused entries evicted at limit", self.dropped_lines)).size(10.0).color(YELLOW)); }
                 let capture_drops = self.capture_drops.load(Ordering::Relaxed);
@@ -300,7 +300,7 @@ impl eframe::App for ConsoleApp {
 
         egui::TopBottomPanel::bottom("details").resizable(true).default_height(if self.show_details { 165.0_f32 } else { 0.0_f32 }).show_animated(ctx, self.show_details, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("RAW EVENT").size(10.0).strong().color(MUTED));
+                ui.label(RichText::new("SOURCE LINE").size(10.0).strong().color(MUTED));
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     if ui.button("Close details").clicked() { self.show_details = false; }
                 });
