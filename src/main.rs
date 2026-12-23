@@ -274,7 +274,9 @@ impl eframe::App for ConsoleApp {
                     if !self.running {
                         if ui.add_sized(Vec2::new(124.0, 34.0), egui::Button::new(RichText::new("▶  Start").strong()).fill(Color32::from_rgb(38, 100, 82))).clicked() { self.start(); }
                     } else if ui.add_sized(Vec2::new(124.0, 34.0), egui::Button::new(RichText::new("■  Stop").strong()).fill(Color32::from_rgb(125, 53, 63))).clicked() { self.stop(); }
-                    if ui.add_sized(Vec2::new(88.0, 34.0), egui::Button::new("Clear").fill(CARD)).clicked() {
+                    if ui.add_sized(Vec2::new(88.0, 34.0), egui::Button::new("Clear feed").fill(CARD))
+                        .on_hover_text("Clears retained and paused output without stopping the process or resetting cumulative counters.")
+                        .clicked() {
                         self.clear_feed();
                         // The feed is cleared mid-frame, so discard the index snapshot too.
                         visible_indices.clear();
@@ -318,7 +320,7 @@ impl eframe::App for ConsoleApp {
                 ui.label(RichText::new("STATUS").size(10.0).strong().color(MUTED));
                 ui.label(RichText::new(&self.status).size(11.5).color(TEXT));
                 ui.add_space(8.0);
-                ui.horizontal(|ui| { ui.label(RichText::new("Lines received").color(MUTED)); ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| { ui.label(RichText::new(self.total_received.to_string()).strong().color(TEXT)); }); });
+                ui.horizontal(|ui| { ui.label(RichText::new("Lines processed").color(MUTED)); ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| { ui.label(RichText::new(self.total_received.to_string()).strong().color(TEXT)); }); });
                 ui.horizontal(|ui| { ui.label(RichText::new("Retained").color(MUTED)); ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| { ui.label(RichText::new(self.lines.len().to_string()).strong().color(TEXT)); }); });
                 if self.dropped_lines > 0 { ui.label(RichText::new(format!("{} retained/paused entries evicted at limit", self.dropped_lines)).size(10.0).color(YELLOW)); }
                 let capture_drops = self.capture_drops.load(Ordering::Relaxed);
@@ -735,6 +737,21 @@ mod tests {
         assert!(app.lines.is_empty());
         assert_eq!(app.status, "Ready");
         assert!(!app.running);
+    }
+
+    #[test]
+    fn search_is_case_insensitive_and_includes_source_fields() {
+        let mut app = ConsoleApp::default();
+        app.accept_line(
+            "stdout".to_owned(),
+            r#"{"message":"Ready","data":{"secret_key":"TokenValue"}}"#.to_owned(),
+        );
+        app.search = "SECRET_KEY".to_owned();
+        assert_eq!(app.visible_indices().len(), 1);
+        app.search = "tokenvalue".to_owned();
+        assert_eq!(app.visible_indices().len(), 1);
+        app.search = "missing-value".to_owned();
+        assert!(app.visible_indices().is_empty());
     }
 
     #[test]
