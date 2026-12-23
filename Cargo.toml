@@ -1,0 +1,11 @@
+[package]
+name = "desktop-commander-console"
+version = "0.1.0"
+edition = "2021"
+description = "Readable activity monitor for Desktop Commander agent output"
+license = "MIT"
+
+[dependencies]
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
+chrono = { version = "0.4", default-features = true, features = ["clock"] }
+serde_json = "1"
