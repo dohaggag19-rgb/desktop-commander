@@ -656,6 +656,37 @@ mod tests {
     }
 
     #[test]
+    fn ignores_events_from_previous_process_sessions() {
+        let mut app = ConsoleApp::default();
+        app.current_session = 2;
+        app.events_tx.try_send(Event::Line {
+            session: 1,
+            stream: "stdout".to_owned(),
+            text: "stale output".to_owned(),
+        }).unwrap();
+        app.events_tx.try_send(Event::Status {
+            session: 1,
+            text: "stale status".to_owned(),
+        }).unwrap();
+
+        app.drain_events();
+
+        assert!(app.lines.is_empty());
+        assert_eq!(app.status, "Ready");
+        assert!(!app.running);
+    }
+
+    #[test]
+    fn retained_formatted_text_is_bounded() {
+        let mut app = ConsoleApp::default();
+        let values = vec![1; 2_000];
+        let input = serde_json::json!({"values": values}).to_string();
+        app.accept_line("stdout".to_owned(), input);
+        assert_eq!(app.lines.len(), 1);
+        assert!(app.lines[0].text.chars().count() <= MAX_LINE_CHARS);
+    }
+
+    #[test]
     fn truncates_oversized_lines_before_queueing() {
         let (tx, rx) = mpsc::sync_channel(1);
         let dropped = AtomicU64::new(0);
