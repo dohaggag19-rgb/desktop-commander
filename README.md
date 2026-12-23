@@ -14,7 +14,7 @@ A small native Rust/egui Windows desktop application that turns output emitted b
 - Keep selected-event indexing stable as retained history is evicted.
 - Count capture drops separately from retained/paused history evictions.
 - Improve filter clearing, copy feedback, and local-command safety guidance.
-- Add regression tests for ANSI handling, JSON formatting, queue pressure, oversized lines, and terminal status delivery.
+- Add regression tests for ANSI handling, JSON formatting, queue pressure, oversized lines, session isolation, and terminal status delivery.
 
 ## Version 0.2.1
 
@@ -45,7 +45,6 @@ The application can only format events emitted to the local process's standard o
 Run these commands from the repository root in PowerShell:
 
 ```powershell
-cargo fmt --check
 cargo check --all-targets
 cargo test
 cargo build --release
