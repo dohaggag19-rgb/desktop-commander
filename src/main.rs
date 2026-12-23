@@ -72,7 +72,7 @@ impl Default for ConsoleApp {
         let terminal_status = Arc::new(Mutex::new(None));
         Self {
             events_tx, events_rx, control_tx: None, lines: VecDeque::new(), pending_lines: VecDeque::new(),
-            startup_command: "npx.cmd @wonderwhy-er/desktop-commander@latest remote".to_owned(),
+            startup_command: "npx.cmd --yes @wonderwhy-er/desktop-commander@latest remote".to_owned(),
             search: String::new(), status: "Ready".to_owned(), running: false, paused: false, follow: true,
             show_debug: false, show_transport_noise: false, pretty_json: true, total_received: 0,
             dropped_lines: 0, capture_drops, terminal_status, current_session: 0, selected: None, show_details: false,
@@ -232,7 +232,15 @@ impl eframe::App for ConsoleApp {
                     ui.label(RichText::new(format!("Readable activity monitor  ·  v{APP_VERSION}")).size(11.5).color(MUTED));
                 });
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    let (label, color) = if self.running { ("● PROCESS RUNNING", GREEN) } else { ("● PROCESS STOPPED", MUTED) };
+                    let (label, color) = if !self.running {
+                        ("● PROCESS STOPPED", MUTED)
+                    } else if self.status.starts_with("Starting") || self.status.starts_with("Launching") {
+                        ("● STARTING", YELLOW)
+                    } else if self.status.starts_with("Stopping") {
+                        ("● STOPPING", YELLOW)
+                    } else {
+                        ("● PROCESS RUNNING", GREEN)
+                    };
                     ui.label(RichText::new(label).size(10.5).strong().color(color));
                 });
             });
@@ -246,7 +254,7 @@ impl eframe::App for ConsoleApp {
                 ui.add(egui::TextEdit::singleline(&mut self.startup_command)
                     .desired_width(f32::INFINITY).font(TextStyle::Monospace)
                     .hint_text("Command to run locally"))
-                    .on_hover_text("Runs this command through the local system shell. Only use commands you trust.");
+                    .on_hover_text("Runs this command through the local system shell with stdin disabled. Interactive prompts will not work. Only use commands you trust.");
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if !self.running {
@@ -278,7 +286,7 @@ impl eframe::App for ConsoleApp {
                     .on_hover_text("Case-insensitive search across formatted and source text.");
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Export log").clicked() { self.export(); }
+                    if ui.button("Export all").clicked() { self.export(); }
                     if ui.button("Copy visible").clicked() {
                         let current_visible = self.visible_indices();
                         if current_visible.is_empty() {
