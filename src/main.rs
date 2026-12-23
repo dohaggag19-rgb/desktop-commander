@@ -414,7 +414,7 @@ fn read_bounded_line<R: BufRead>(reader: &mut R, buffer: &mut Vec<u8>) -> io::Re
             if buffer.is_empty() { return Ok(None); }
             break;
         }
-        let newline = available.iter().position(|byte| *byte == b'\\n');
+        let newline = available.iter().position(|byte| *byte == b'\n');
         let take = newline.map_or(available.len(), |index| index + 1);
         let content_len = newline.map_or(take, |index| index);
         let room = MAX_LINE_BYTES.saturating_sub(buffer.len());
@@ -644,7 +644,7 @@ mod tests {
 
     #[test]
     fn bounded_reader_caps_oversized_line_and_keeps_next_line_aligned() {
-        let input = format!("{}\\nnext line\\n", "x".repeat(MAX_LINE_BYTES * 5));
+        let input = format!("{}\nnext line\n", "x".repeat(MAX_LINE_BYTES * 5));
         let mut reader = BufReader::new(std::io::Cursor::new(input.into_bytes()));
         let mut buffer = Vec::new();
         let first = read_bounded_line(&mut reader, &mut buffer).unwrap().unwrap();
