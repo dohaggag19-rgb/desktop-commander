@@ -207,7 +207,7 @@ impl ConsoleApp {
 
     fn export(&mut self) {
         let body = self.lines.iter().map(|l| format!("{} [{}] [{}] {}\n", l.time, l.stream, l.severity.label(), l.text)).collect::<String>();
-        let stamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
+        let stamp = Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
         let filename = format!("desktop-commander-console-{stamp}.log");
         let path = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.join(&filename)))
             .unwrap_or_else(|| std::path::PathBuf::from(&filename));
