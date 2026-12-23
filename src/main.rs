@@ -322,7 +322,7 @@ impl eframe::App for ConsoleApp {
 }
 
 fn run_agent(command_line: String, events: SyncSender<Event>, controls: Receiver<Control>, capture_drops: Arc<AtomicU64>) {
-    let _ = events.send(Event::Status("Launching configured command…".to_owned()));
+    let _ = events.try_send(Event::Status("Launching configured command…".to_owned()));
     #[cfg(target_os = "windows")]
     let child_result = Command::new("cmd.exe").args(["/D", "/S", "/C", command_line.as_str()])
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
@@ -332,22 +332,22 @@ fn run_agent(command_line: String, events: SyncSender<Event>, controls: Receiver
 
     let mut child = match child_result {
         Ok(child) => child,
-        Err(e) => { let _ = events.send(Event::Exited(format!("Could not start process: {e}"))); return; }
+        Err(e) => { let _ = events.try_send(Event::Exited(format!("Could not start process: {e}"))); return; }
     };
-    let _ = events.send(Event::Status("Process started; waiting for output…".to_owned()));
+    let _ = events.try_send(Event::Status("Process started; waiting for output…".to_owned()));
     if let Some(stdout) = child.stdout.take() { spawn_reader(stdout, "stdout", events.clone(), Arc::clone(&capture_drops)); }
     if let Some(stderr) = child.stderr.take() { spawn_reader(stderr, "stderr", events.clone(), Arc::clone(&capture_drops)); }
 
     loop {
         match controls.try_recv() {
-            Ok(Control::Stop) => { stop_process_tree(&mut child); let _ = events.send(Event::Exited("Process stopped by user.".to_owned())); return; }
-            Err(TryRecvError::Disconnected) => { stop_process_tree(&mut child); let _ = events.send(Event::Exited("Viewer closed; process stopped.".to_owned())); return; }
+            Ok(Control::Stop) => { stop_process_tree(&mut child); let _ = events.try_send(Event::Exited("Process stopped by user.".to_owned())); return; }
+            Err(TryRecvError::Disconnected) => { stop_process_tree(&mut child); let _ = events.try_send(Event::Exited("Viewer closed; process stopped.".to_owned())); return; }
             Err(TryRecvError::Empty) => {}
         }
         match child.try_wait() {
-            Ok(Some(status)) => { let _ = events.send(Event::Exited(format!("Process exited: {status}"))); return; }
+            Ok(Some(status)) => { let _ = events.try_send(Event::Exited(format!("Process exited: {status}"))); return; }
             Ok(None) => thread::sleep(Duration::from_millis(70)),
-            Err(e) => { let _ = events.send(Event::Exited(format!("Could not check process status: {e}"))); return; }
+            Err(e) => { let _ = events.try_send(Event::Exited(format!("Could not check process status: {e}"))); return; }
         }
     }
 }
