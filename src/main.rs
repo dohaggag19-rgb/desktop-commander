@@ -328,37 +328,45 @@ impl eframe::App for ConsoleApp {
             });
             ui.add_space(10.0);
             egui::Frame::default().fill(PANEL).stroke(Stroke::new(1.0_f32, Color32::from_rgb(36, 47, 64))).corner_radius(egui::CornerRadius::same(9)).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
-                ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(self.follow).show(ui, |ui| {
-                    if visible_indices.is_empty() {
-                        ui.add_space(38.0);
-                        ui.vertical_centered(|ui| {
-                            ui.label(RichText::new(if self.lines.is_empty() { "Waiting for agent output" } else { "No events match this filter" }).size(15.0).strong().color(TEXT));
-                            ui.label(RichText::new(if self.lines.is_empty() { "Start the agent to capture its local process output." } else { "Adjust the search or enable additional message types." }).size(11.5).color(MUTED));
-                        });
-                        ui.add_space(38.0);
-                    } else {
-                        for index in visible_indices.iter().copied() {
-                            let line = &self.lines[index];
-                            let is_selected = self.selected == Some(index);
-                            let response = egui::Frame::default().fill(if is_selected { Color32::from_rgb(34, 51, 75) } else { CARD })
-                                .corner_radius(egui::CornerRadius::same(6)).inner_margin(egui::Margin::symmetric(10, 7))
-                                .show(ui, |ui| {
-                                    ui.horizontal_top(|ui| {
-                                        ui.label(RichText::new(&line.time).monospace().size(10.5).color(MUTED));
-                                        ui.label(RichText::new(line.severity.label()).monospace().size(9.5).strong().color(line.severity.color()));
-                                        ui.label(RichText::new(&line.stream).size(9.5).color(MUTED));
-                                        ui.add_space(2.0);
-                                        ui.vertical(|ui| {
-                                            ui.add(egui::Label::new(RichText::new(&line.text).font(FontId::monospace(12.0)).color(TEXT)).wrap());
+                if visible_indices.is_empty() {
+                    ui.add_space(38.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(RichText::new(if self.lines.is_empty() { "Waiting for agent output" } else { "No events match this filter" }).size(15.0).strong().color(TEXT));
+                        ui.label(RichText::new(if self.lines.is_empty() { "Start the agent to capture its local process output." } else { "Adjust the search or enable additional message types." }).size(11.5).color(MUTED));
+                    });
+                    ui.add_space(38.0);
+                } else {
+                    // Virtualize the feed: only build widgets for rows currently in view.
+                    ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(self.follow)
+                        .show_rows(ui, 23.0, visible_indices.len(), |ui, row_range| {
+                            for row in row_range {
+                                let index = visible_indices[row];
+                                let line = &self.lines[index];
+                                let is_selected = self.selected == Some(index);
+                                let preview = line.text.lines().next().unwrap_or(&line.text);
+                                let preview = if line.text.contains('\n') {
+                                    format!("{preview}  …")
+                                } else {
+                                    preview.to_owned()
+                                };
+                                let response = egui::Frame::default()
+                                    .fill(if is_selected { Color32::from_rgb(34, 51, 75) } else { CARD })
+                                    .corner_radius(egui::CornerRadius::same(6))
+                                    .inner_margin(egui::Margin::symmetric(10, 4))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new(&line.time).monospace().size(10.5).color(MUTED));
+                                            ui.label(RichText::new(line.severity.label()).monospace().size(9.5).strong().color(line.severity.color()));
+                                            ui.label(RichText::new(&line.stream).size(9.5).color(MUTED));
+                                            ui.add_space(2.0);
+                                            ui.add(egui::Label::new(RichText::new(preview).font(FontId::monospace(12.0)).color(TEXT)).truncate());
                                         });
-                                    });
-                                }).response;
-                            if response.clicked() { self.selected = Some(index); }
-                            if response.double_clicked() { self.selected = Some(index); self.show_details = true; }
-                            ui.add_space(4.0);
-                        }
-                    }
-                });
+                                    }).response.on_hover_text(&line.text);
+                                if response.clicked() { self.selected = Some(index); }
+                                if response.double_clicked() { self.selected = Some(index); self.show_details = true; }
+                            }
+                        });
+                }
             });
         });
     }
@@ -490,7 +498,16 @@ fn strip_ansi(input: &str) -> String {
         if ch == '\u{1b}' {
             match chars.peek() {
                 Some('[') => { chars.next(); for c in chars.by_ref() { if ('@'..='~').contains(&c) { break; } } }
-                Some(']') => { chars.next(); for c in chars.by_ref() { if c == '\u{7}' { break; } } }
+                Some(']') => {
+                    chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\\u{7}' { break; }
+                        if c == '\\u{1b}' && chars.peek() == Some(&'\\\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                },
                 Some('P') | Some('^') | Some('_') => { chars.next(); while let Some(c) = chars.next() { if c == '\u{1b}' && chars.peek() == Some(&'\\') { chars.next(); break; } } }
                 _ => {}
             }
@@ -741,6 +758,7 @@ mod tests {
     #[test]
     fn strips_carriage_returns_and_terminal_sequences() {
         assert_eq!(strip_ansi("first\r\n\u{1b}]0;title\u{7}second"), "first\nsecond");
+        assert_eq!(strip_ansi("before\u{1b}]title\u{1b}\\after"), "beforeafter");
     }
     #[test]
     fn formats_json_without_panicking_on_nested_values() {
