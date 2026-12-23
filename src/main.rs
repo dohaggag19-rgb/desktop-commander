@@ -220,8 +220,8 @@ impl eframe::App for ConsoleApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_events();
         // Compute the filtered index once per frame; both the sidebar and feed use it.
-        let visible_indices = self.visible_indices();
-        let visible_count = visible_indices.len();
+        let mut visible_indices = self.visible_indices();
+        let mut visible_count = visible_indices.len();
         ctx.request_repaint_after(Duration::from_millis(100));
 
         egui::TopBottomPanel::top("header").frame(egui::Frame::default().fill(PANEL).inner_margin(egui::Margin::symmetric(20, 13))).show(ctx, |ui| {
@@ -254,6 +254,9 @@ impl eframe::App for ConsoleApp {
                     } else if ui.add_sized(Vec2::new(124.0, 34.0), egui::Button::new(RichText::new("■  Stop").strong()).fill(Color32::from_rgb(125, 53, 63))).clicked() { self.stop(); }
                     if ui.add_sized(Vec2::new(88.0, 34.0), egui::Button::new("Clear").fill(CARD)).clicked() {
                         self.clear_feed();
+                        // The feed is cleared mid-frame, so discard the index snapshot too.
+                        visible_indices.clear();
+                        visible_count = 0;
                     }
                 });
                 ui.add_space(15.0);
