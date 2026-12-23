@@ -361,13 +361,26 @@ fn stop_process_tree(child: &mut Child) {
 #[cfg(not(target_os = "windows"))]
 fn stop_process_tree(child: &mut Child) { let _ = child.kill(); let _ = child.wait(); }
 
+fn try_send_line(
+    events: &SyncSender<Event>,
+    stream: &str,
+    text: String,
+    capture_drops: &AtomicU64,
+) -> Result<(), mpsc::TrySendError<Event>> {
+    let result = events.try_send(Event::Line { stream: stream.to_owned(), text });
+    if matches!(result, Err(mpsc::TrySendError::Full(_))) {
+        capture_drops.fetch_add(1, Ordering::Relaxed);
+    }
+    result
+}
+
 fn spawn_reader<R: std::io::Read + Send + 'static>(reader: R, stream: &'static str, events: SyncSender<Event>, capture_drops: Arc<AtomicU64>) {
     thread::spawn(move || {
         for line in BufReader::new(reader).lines() {
             match line {
-                Ok(text) => match events.try_send(Event::Line { stream: stream.to_owned(), text }) {
+                Ok(text) => match try_send_line(&events, stream, text, &capture_drops) {
                     Ok(()) => {},
-                    Err(mpsc::TrySendError::Full(_)) => { capture_drops.fetch_add(1, Ordering::Relaxed); },
+                    Err(mpsc::TrySendError::Full(_)) => {},
                     Err(mpsc::TrySendError::Disconnected(_)) => break,
                 },
                 Err(e) => {
@@ -548,6 +561,15 @@ mod tests {
     fn truncates_long_lines_without_panicking() {
         assert_eq!(truncate_chars("abcdef", 4), "abc…");
     }
+    #[test]
+    fn full_event_queue_drops_and_counts_line_without_blocking() {
+        let (tx, _rx) = mpsc::sync_channel(0);
+        let dropped = AtomicU64::new(0);
+        let result = try_send_line(&tx, "stdout", "line".to_owned(), &dropped);
+        assert!(matches!(result, Err(mpsc::TrySendError::Full(_))));
+        assert_eq!(dropped.load(Ordering::Relaxed), 1);
+    }
+
     #[test]
     fn strips_carriage_returns_and_terminal_sequences() {
         assert_eq!(strip_ansi("first\r\n\u{1b}]0;title\u{7}second"), "first\nsecond");
