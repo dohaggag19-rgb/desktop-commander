@@ -11,7 +11,7 @@ on:
 # Cancel obsolete runs on the same branch/PR so rapid refinement commits do
 # not leave redundant Windows build/test jobs consuming the runner queue.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
