@@ -2,7 +2,7 @@ use chrono::Local;
 use eframe::egui::{self, Align, Color32, FontId, RichText, ScrollArea, Stroke, TextStyle, Vec2};
 use serde_json::Value;
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader};
+use std::io::{self, BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc::{self, Receiver, Sender, SyncSender, TryRecvError}, Arc, Mutex};
@@ -13,6 +13,7 @@ const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_LINES: usize = 8_000;
 const MAX_PENDING: usize = 8_000;
 const MAX_LINE_CHARS: usize = 24_000;
+const MAX_LINE_BYTES: usize = MAX_LINE_CHARS * 4;
 const BG: Color32 = Color32::from_rgb(12, 16, 24);
 const PANEL: Color32 = Color32::from_rgb(19, 26, 38);
 const CARD: Color32 = Color32::from_rgb(25, 34, 49);
@@ -401,15 +402,45 @@ fn try_send_line(
     result
 }
 
+// Read one line without ever buffering more than MAX_LINE_BYTES from it.
+// If the limit is reached, keep draining until newline so the next read starts
+// at the next logical line rather than treating the remainder as another event.
+fn read_bounded_line<R: BufRead>(reader: &mut R, buffer: &mut Vec<u8>) -> io::Result<Option<String>> {
+    buffer.clear();
+    let mut truncated = false;
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            if buffer.is_empty() { return Ok(None); }
+            break;
+        }
+        let newline = available.iter().position(|byte| *byte == b'\\n');
+        let take = newline.map_or(available.len(), |index| index + 1);
+        let content_len = newline.map_or(take, |index| index);
+        let room = MAX_LINE_BYTES.saturating_sub(buffer.len());
+        let copy_len = room.min(content_len);
+        buffer.extend_from_slice(&available[..copy_len]);
+        if copy_len < content_len { truncated = true; }
+        reader.consume(take);
+        if newline.is_some() { break; }
+    }
+    let mut line = String::from_utf8_lossy(buffer).into_owned();
+    if truncated { line.push('…'); }
+    Ok(Some(line))
+}
+
 fn spawn_reader<R: std::io::Read + Send + 'static>(reader: R, stream: &'static str, events: SyncSender<Event>, capture_drops: Arc<AtomicU64>) {
     thread::spawn(move || {
-        for line in BufReader::new(reader).lines() {
-            match line {
-                Ok(text) => match try_send_line(&events, stream, text, &capture_drops) {
+        let mut reader = BufReader::new(reader);
+        let mut buffer = Vec::with_capacity(MAX_LINE_BYTES.min(8_192));
+        loop {
+            match read_bounded_line(&mut reader, &mut buffer) {
+                Ok(Some(text)) => match try_send_line(&events, stream, text, &capture_drops) {
                     Ok(()) => {},
                     Err(mpsc::TrySendError::Full(_)) => {},
                     Err(mpsc::TrySendError::Disconnected(_)) => break,
                 },
+                Ok(None) => break,
                 Err(e) => {
                     // Reader errors are best-effort status output; never block a pipe reader.
                     let _ = events.try_send(Event::Line { stream: stream.to_owned(), text: format!("Read error: {e}") });
@@ -609,6 +640,18 @@ mod tests {
             }
             _ => panic!("expected a line event"),
         }
+    }
+
+    #[test]
+    fn bounded_reader_caps_oversized_line_and_keeps_next_line_aligned() {
+        let input = format!("{}\\nnext line\\n", "x".repeat(MAX_LINE_BYTES * 5));
+        let mut reader = BufReader::new(std::io::Cursor::new(input.into_bytes()));
+        let mut buffer = Vec::new();
+        let first = read_bounded_line(&mut reader, &mut buffer).unwrap().unwrap();
+        assert!(first.len() <= MAX_LINE_BYTES + '…'.len_utf8());
+        assert!(first.ends_with('…'));
+        assert_eq!(read_bounded_line(&mut reader, &mut buffer).unwrap().as_deref(), Some("next line"));
+        assert!(read_bounded_line(&mut reader, &mut buffer).unwrap().is_none());
     }
 
     #[test]
