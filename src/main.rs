@@ -52,6 +52,7 @@ struct ConsoleApp {
     control_tx: Option<Sender<Control>>,
     worker: Option<thread::JoinHandle<()>>,
     lines: VecDeque<LogLine>,
+    pending_lines: VecDeque<(String, String)>,
     startup_command: String,
     search: String,
     status: String,
@@ -69,6 +70,7 @@ impl Default for ConsoleApp {
         Self {
             events_tx, events_rx, control_tx: None, worker: None,
             lines: VecDeque::new(),
+            pending_lines: VecDeque::new(),
             startup_command: "npx.cmd @wonderwhy-er/desktop-commander@latest remote".to_owned(),
             search: String::new(),
             status: "Ready — agent not running".to_owned(),
@@ -100,19 +102,24 @@ impl ConsoleApp {
     }
 
     fn drain_events(&mut self) {
+        if !self.paused {
+            for _ in 0..500 {
+                if let Some((stream, text)) = self.pending_lines.pop_front() {
+                    self.accept_line(stream, text);
+                } else {
+                    break;
+                }
+            }
+        }
         loop {
             match self.events_rx.try_recv() {
                 Ok(Event::Line { stream, text }) => {
-                    if self.paused { continue; }
-                    self.total_received = self.total_received.saturating_add(1);
-                    let clean = strip_ansi(&text);
-                    if clean.trim().is_empty() { continue; }
-                    let (severity, text) = classify_and_format(&clean, &stream);
-                    self.lines.push_back(LogLine {
-                        time: Local::now().format("%H:%M:%S").to_string(),
-                        stream, severity, text,
-                    });
-                    while self.lines.len() > MAX_LINES { self.lines.pop_front(); }
+                    if self.paused {
+                        self.pending_lines.push_back((stream, text));
+                        while self.pending_lines.len() > MAX_LINES { self.pending_lines.pop_front(); }
+                    } else {
+                        self.accept_line(stream, text);
+                    }
                 }
                 Ok(Event::Status(s)) => self.status = s,
                 Ok(Event::Exited(s)) => {
@@ -124,6 +131,18 @@ impl ConsoleApp {
                 Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
             }
         }
+    }
+
+    fn accept_line(&mut self, stream: String, raw_text: String) {
+        self.total_received = self.total_received.saturating_add(1);
+        let clean = strip_ansi(&raw_text);
+        if clean.trim().is_empty() { return; }
+        let (severity, text) = classify_and_format(&clean, &stream);
+        self.lines.push_back(LogLine {
+            time: Local::now().format("%H:%M:%S").to_string(),
+            stream, severity, text,
+        });
+        while self.lines.len() > MAX_LINES { self.lines.pop_front(); }
     }
 
     fn export(&mut self) {
@@ -190,7 +209,10 @@ impl eframe::App for ConsoleApp {
                 ui.add_space(12.0);
                 ui.label(RichText::new("DISPLAY").size(11.0).strong().color(MUTED));
                 ui.add_space(6.0);
-                ui.checkbox(&mut self.paused, "Pause incoming output");
+                ui.checkbox(&mut self.paused, "Pause display (queue output)");
+                if !self.pending_lines.is_empty() {
+                    ui.label(RichText::new(format!("{} queued lines", self.pending_lines.len())).size(11.0).color(YELLOW));
+                }
                 ui.checkbox(&mut self.follow, "Follow newest output");
                 ui.checkbox(&mut self.show_debug, "Show debug messages");
                 ui.checkbox(&mut self.show_protocol_noise, "Show protocol / transport noise");
