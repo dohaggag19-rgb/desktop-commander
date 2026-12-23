@@ -36,7 +36,7 @@ impl Severity {
 }
 
 #[derive(Clone)]
-struct LogLine { time: String, stream: String, severity: Severity, text: String, raw: String, searchable: String }
+struct LogLine { time: String, stream: String, severity: Severity, text: String, raw: String, searchable: String, transport_noise: bool }
 enum Event { Line { stream: String, text: String }, Status(String), Exited(String) }
 enum Control { Stop }
 
@@ -178,17 +178,22 @@ impl ConsoleApp {
             };
         }
         let searchable = format!("{} {} {}", text.to_lowercase(), bounded.to_lowercase(), stream.to_lowercase());
-        self.lines.push_back(LogLine { time: Local::now().format("%H:%M:%S%.3f").to_string(), stream, severity, text, raw: bounded, searchable });
+        let transport_noise = looks_like_noise(&text);
+        self.lines.push_back(LogLine { time: Local::now().format("%H:%M:%S%.3f").to_string(), stream, severity, text, raw: bounded, searchable, transport_noise });
     }
 
-    fn matches(&self, line: &LogLine) -> bool {
+    fn matches(&self, line: &LogLine, query: &str) -> bool {
         if !self.show_debug && line.severity == Severity::Debug { return false; }
-        if !self.show_transport_noise && looks_like_noise(&line.text) { return false; }
-        let q = self.search.trim().to_lowercase();
-        q.is_empty() || line.searchable.contains(&q)
+        if !self.show_transport_noise && line.transport_noise { return false; }
+        query.is_empty() || line.searchable.contains(query)
     }
 
-    fn visible_indices(&self) -> Vec<usize> { (0..self.lines.len()).filter(|i| self.matches(&self.lines[*i])).collect() }
+    fn visible_indices(&self) -> Vec<usize> {
+        let query = self.search.trim().to_lowercase();
+        self.lines.iter().enumerate()
+            .filter_map(|(index, line)| self.matches(line, &query).then_some(index))
+            .collect()
+    }
 
     fn export(&mut self) {
         let body = self.lines.iter().map(|l| format!("{} [{}] [{}] {}\n", l.time, l.stream, l.severity.label(), l.text)).collect::<String>();
@@ -204,7 +209,10 @@ impl ConsoleApp {
 impl eframe::App for ConsoleApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_events();
-        ctx.request_repaint_after(Duration::from_millis(80));
+        // Compute the filtered index once per frame; both the sidebar and feed use it.
+        let visible_indices = self.visible_indices();
+        let visible_count = visible_indices.len();
+        ctx.request_repaint_after(Duration::from_millis(100));
 
         egui::TopBottomPanel::top("header").frame(egui::Frame::default().fill(PANEL).inner_margin(egui::Margin::symmetric(20, 13))).show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -252,9 +260,13 @@ impl eframe::App for ConsoleApp {
                 ui.horizontal(|ui| {
                     if ui.button("Export log").clicked() { self.export(); }
                     if ui.button("Copy visible").clicked() {
-                        let text = self.visible_indices().iter().map(|i| { let l=&self.lines[*i]; format!("{} [{}] [{}] {}", l.time,l.stream,l.severity.label(),l.text) }).collect::<Vec<_>>().join("\n");
-                        ctx.copy_text(text);
-                        self.status = "Visible entries copied.".to_owned();
+                        if visible_indices.is_empty() {
+                            self.status = "No visible entries to copy.".to_owned();
+                        } else {
+                            let text = visible_indices.iter().map(|i| { let l=&self.lines[*i]; format!("{} [{}] [{}] {}", l.time,l.stream,l.severity.label(),l.text) }).collect::<Vec<_>>().join("\n");
+                            ctx.copy_text(text);
+                            self.status = format!("Copied {} visible entries.", visible_indices.len());
+                        }
                     }
                 });
                 ui.add_space(13.0);
@@ -294,15 +306,14 @@ impl eframe::App for ConsoleApp {
                     ui.label(RichText::new("Structured events first; raw source remains available on demand").size(11.5).color(MUTED));
                 });
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(format!("{} shown / {} retained", self.visible_indices().len(), self.lines.len())).size(11.0).color(MUTED));
+                    ui.label(RichText::new(format!("{} shown / {} retained", visible_count, self.lines.len())).size(11.0).color(MUTED));
                     if ui.button(if self.show_details { "Hide raw" } else { "Raw details" }).clicked() { self.show_details = !self.show_details; }
                 });
             });
             ui.add_space(10.0);
             egui::Frame::default().fill(PANEL).stroke(Stroke::new(1.0_f32, Color32::from_rgb(36, 47, 64))).corner_radius(egui::CornerRadius::same(9)).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
                 ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(self.follow).show(ui, |ui| {
-                    let visible = self.visible_indices();
-                    if visible.is_empty() {
+                    if visible_indices.is_empty() {
                         ui.add_space(38.0);
                         ui.vertical_centered(|ui| {
                             ui.label(RichText::new(if self.lines.is_empty() { "Waiting for agent output" } else { "No events match this filter" }).size(15.0).strong().color(TEXT));
@@ -310,7 +321,7 @@ impl eframe::App for ConsoleApp {
                         });
                         ui.add_space(38.0);
                     } else {
-                        for index in visible {
+                        for index in visible_indices.iter().copied() {
                             let line = &self.lines[index];
                             let is_selected = self.selected == Some(index);
                             let response = egui::Frame::default().fill(if is_selected { Color32::from_rgb(34, 51, 75) } else { CARD })
