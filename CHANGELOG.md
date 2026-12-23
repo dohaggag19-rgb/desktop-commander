@@ -5,9 +5,9 @@
 - Preserve paused-feed order and share one per-frame event-processing budget.
 - Bound event queue capacity, paused backlog, retained history, raw line buffering, and formatted output size.
 - Isolate process output and terminal status by session to prevent stale events after restart.
-- Avoid repeated per-frame filter work by caching transport-noise classification and reusing visible indices.
+- Avoid repeated per-frame filter work by caching transport-noise classification and reusing visible indices and virtualizing rendered rows.
 - Improve search clearing, copy feedback, process status wording, and command safety guidance.
-- Add regression tests for ANSI handling, JSON formatting, queue pressure, oversized lines, session isolation, and terminal status delivery.
+- Add regression tests for ANSI handling, JSON formatting, queue pressure, oversized lines, session isolation, formatted-output bounds, and terminal status delivery.
 
 ## 0.2.1
 
