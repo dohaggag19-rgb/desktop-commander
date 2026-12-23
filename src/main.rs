@@ -209,7 +209,7 @@ impl eframe::App for ConsoleApp {
                 if self.dropped_lines > 0 { ui.label(RichText::new(format!("{} older/queued entries dropped at limit", self.dropped_lines)).size(10.0).color(YELLOW)); }
             });
 
-        egui::TopBottomPanel::bottom("details").resizable(true).default_height(if self.show_details { 165.0 } else { 0.0 }).show_animated(ctx, self.show_details, |ui| {
+        egui::TopBottomPanel::bottom("details").resizable(true).default_height(if self.show_details { 165.0_f32 } else { 0.0_f32 }).show_animated(ctx, self.show_details, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("RAW EVENT").size(10.0).strong().color(MUTED));
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
@@ -468,7 +468,7 @@ mod tests {
         let value = serde_json::json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"filesystem.read_file","arguments":{"path":"notes.txt"}}});
         let (severity, text) = format_json_event(&value, "stdout", true);
         assert_eq!(severity, Severity::Info);
-        assert!(text.contains("tools/call"));
+        assert!(text.contains("Tool call"));
         assert!(text.contains("filesystem.read_file"));
     }
     #[test]
