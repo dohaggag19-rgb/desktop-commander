@@ -4,7 +4,8 @@ use serde_json::Value;
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc::{self, Receiver, Sender, SyncSender, TryRecvError}, Arc};
 use std::thread;
 use std::time::Duration;
 
@@ -55,6 +56,7 @@ struct ConsoleApp {
     pretty_json: bool,
     total_received: u64,
     dropped_lines: u64,
+    capture_drops: Arc<AtomicU64>,
     selected: Option<usize>,
     show_details: bool,
 }
@@ -62,12 +64,13 @@ struct ConsoleApp {
 impl Default for ConsoleApp {
     fn default() -> Self {
         let (events_tx, events_rx) = mpsc::sync_channel(16_000);
+        let capture_drops = Arc::new(AtomicU64::new(0));
         Self {
             events_tx, events_rx, control_tx: None, lines: VecDeque::new(), pending_lines: VecDeque::new(),
             startup_command: "npx.cmd @wonderwhy-er/desktop-commander@latest remote".to_owned(),
             search: String::new(), status: "Ready".to_owned(), running: false, paused: false, follow: true,
             show_debug: false, show_transport_noise: false, pretty_json: true, total_received: 0,
-            dropped_lines: 0, selected: None, show_details: false,
+            dropped_lines: 0, capture_drops, selected: None, show_details: false,
         }
     }
 }
@@ -79,10 +82,11 @@ impl ConsoleApp {
         if command.is_empty() { self.status = "Enter a startup command.".to_owned(); return; }
         let (control_tx, control_rx) = mpsc::channel();
         let tx = self.events_tx.clone();
+        let capture_drops = Arc::clone(&self.capture_drops);
         self.status = "Starting process…".to_owned();
         self.running = true;
         self.control_tx = Some(control_tx);
-        thread::spawn(move || run_agent(command, tx, control_rx));
+        thread::spawn(move || run_agent(command, tx, control_rx, capture_drops));
     }
 
     fn stop(&mut self) {
@@ -118,6 +122,25 @@ impl ConsoleApp {
                 }
                 Ok(Event::Status(s)) => { self.status = s; budget -= 1; }
                 Ok(Event::Exited(s)) => { self.status = s; self.running = false; self.control_tx = None; budget -= 1; }
+                Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
+            }
+        }
+    }
+
+    fn clear_feed(&mut self) {
+        self.lines.clear();
+        self.pending_lines.clear();
+        self.selected = None;
+        // Bound the drain so continuous output cannot keep the UI callback here forever.
+        for _ in 0..16_000 {
+            match self.events_rx.try_recv() {
+                Ok(Event::Line { .. }) => {},
+                Ok(Event::Status(status)) => self.status = status,
+                Ok(Event::Exited(status)) => {
+                    self.status = status;
+                    self.running = false;
+                    self.control_tx = None;
+                }
                 Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
             }
         }
@@ -193,9 +216,7 @@ impl eframe::App for ConsoleApp {
                         if ui.add_sized(Vec2::new(124.0, 34.0), egui::Button::new(RichText::new("▶  Start").strong()).fill(Color32::from_rgb(38, 100, 82))).clicked() { self.start(); }
                     } else if ui.add_sized(Vec2::new(124.0, 34.0), egui::Button::new(RichText::new("■  Stop").strong()).fill(Color32::from_rgb(125, 53, 63))).clicked() { self.stop(); }
                     if ui.add_sized(Vec2::new(88.0, 34.0), egui::Button::new("Clear").fill(CARD)).clicked() {
-                        self.lines.clear();
-                        self.pending_lines.clear();
-                        self.selected = None;
+                        self.clear_feed();
                     }
                 });
                 ui.add_space(15.0);
@@ -228,7 +249,9 @@ impl eframe::App for ConsoleApp {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| { ui.label(RichText::new("Captured").color(MUTED)); ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| { ui.label(RichText::new(self.total_received.to_string()).strong().color(TEXT)); }); });
                 ui.horizontal(|ui| { ui.label(RichText::new("Retained").color(MUTED)); ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| { ui.label(RichText::new(self.lines.len().to_string()).strong().color(TEXT)); }); });
-                if self.dropped_lines > 0 { ui.label(RichText::new(format!("{} older/queued entries dropped at limit", self.dropped_lines)).size(10.0).color(YELLOW)); }
+                if self.dropped_lines > 0 { ui.label(RichText::new(format!("{} retained/paused entries evicted at limit", self.dropped_lines)).size(10.0).color(YELLOW)); }
+                let capture_drops = self.capture_drops.load(Ordering::Relaxed);
+                if capture_drops > 0 { ui.label(RichText::new(format!("{} output lines could not be queued", capture_drops)).size(10.0).color(RED)); }
             });
 
         egui::TopBottomPanel::bottom("details").resizable(true).default_height(if self.show_details { 165.0_f32 } else { 0.0_f32 }).show_animated(ctx, self.show_details, |ui| {
@@ -298,7 +321,7 @@ impl eframe::App for ConsoleApp {
     }
 }
 
-fn run_agent(command_line: String, events: SyncSender<Event>, controls: Receiver<Control>) {
+fn run_agent(command_line: String, events: SyncSender<Event>, controls: Receiver<Control>, capture_drops: Arc<AtomicU64>) {
     let _ = events.send(Event::Status("Launching configured command…".to_owned()));
     #[cfg(target_os = "windows")]
     let child_result = Command::new("cmd.exe").args(["/D", "/S", "/C", command_line.as_str()])
@@ -312,8 +335,8 @@ fn run_agent(command_line: String, events: SyncSender<Event>, controls: Receiver
         Err(e) => { let _ = events.send(Event::Exited(format!("Could not start process: {e}"))); return; }
     };
     let _ = events.send(Event::Status("Process started; waiting for output…".to_owned()));
-    if let Some(stdout) = child.stdout.take() { spawn_reader(stdout, "stdout", events.clone()); }
-    if let Some(stderr) = child.stderr.take() { spawn_reader(stderr, "stderr", events.clone()); }
+    if let Some(stdout) = child.stdout.take() { spawn_reader(stdout, "stdout", events.clone(), Arc::clone(&capture_drops)); }
+    if let Some(stderr) = child.stderr.take() { spawn_reader(stderr, "stderr", events.clone(), Arc::clone(&capture_drops)); }
 
     loop {
         match controls.try_recv() {
@@ -338,12 +361,20 @@ fn stop_process_tree(child: &mut Child) {
 #[cfg(not(target_os = "windows"))]
 fn stop_process_tree(child: &mut Child) { let _ = child.kill(); let _ = child.wait(); }
 
-fn spawn_reader<R: std::io::Read + Send + 'static>(reader: R, stream: &'static str, events: SyncSender<Event>) {
+fn spawn_reader<R: std::io::Read + Send + 'static>(reader: R, stream: &'static str, events: SyncSender<Event>, capture_drops: Arc<AtomicU64>) {
     thread::spawn(move || {
         for line in BufReader::new(reader).lines() {
             match line {
-                Ok(text) => { let _ = events.send(Event::Line { stream: stream.to_owned(), text }); }
-                Err(e) => { let _ = events.send(Event::Line { stream: stream.to_owned(), text: format!("Read error: {e}") }); break; }
+                Ok(text) => match events.try_send(Event::Line { stream: stream.to_owned(), text }) {
+                    Ok(()) => {},
+                    Err(mpsc::TrySendError::Full(_)) => { capture_drops.fetch_add(1, Ordering::Relaxed); },
+                    Err(mpsc::TrySendError::Disconnected(_)) => break,
+                },
+                Err(e) => {
+                    // Reader errors are best-effort status output; never block a pipe reader.
+                    let _ = events.try_send(Event::Line { stream: stream.to_owned(), text: format!("Read error: {e}") });
+                    break;
+                }
             }
         }
     });
