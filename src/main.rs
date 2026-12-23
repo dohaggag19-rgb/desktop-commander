@@ -1,5 +1,5 @@
 use chrono::Local;
-use eframe::egui::{self, Align, Color32, FontId, RichText, ScrollArea, Stroke, TextStyle, Vec2};
+use eframe::egui::{self, Align, Color32, FontId, Key, RichText, ScrollArea, Stroke, TextStyle, Vec2};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Write};
@@ -277,6 +277,11 @@ impl ConsoleApp {
 impl eframe::App for ConsoleApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_events();
+        let search_id = egui::Id::new("console_search");
+        let focus_search = ctx.input(|input| input.modifiers.command && input.key_pressed(Key::F));
+        let clear_search = ctx.input(|input| input.key_pressed(Key::Escape) && !self.search.is_empty());
+        if focus_search { ctx.memory_mut(|memory| memory.request_focus(search_id)); }
+        if clear_search { self.search.clear(); }
         // Compute the filtered index once per frame; both the sidebar and feed use it.
         let mut visible_indices = self.visible_indices();
         let mut visible_count = visible_indices.len();
@@ -346,8 +351,8 @@ impl eframe::App for ConsoleApp {
                     ui.label(RichText::new("Filter").strong().color(TEXT));
                     if !self.search.is_empty() && ui.small_button("Clear").clicked() { self.search.clear(); }
                 });
-                ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search messages…").desired_width(f32::INFINITY))
-                    .on_hover_text("Case-insensitive search across formatted and source text.");
+                ui.add(egui::TextEdit::singleline(&mut self.search).id(search_id).hint_text("Search messages…").desired_width(f32::INFINITY))
+                    .on_hover_text("Case-insensitive search across formatted and source text. Ctrl+F focuses this field; Esc clears the search.");
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui.button("Export all").clicked() { self.export(); }
