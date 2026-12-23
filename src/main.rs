@@ -41,6 +41,14 @@ struct LogLine { time: String, stream: String, severity: Severity, text: String,
 enum Event { Line { session: u64, stream: String, text: String }, Status { session: u64, text: String }, Exited { session: u64, text: String } }
 enum Control { Stop }
 
+struct FilterCache {
+    revision: u64,
+    query: String,
+    show_debug: bool,
+    show_transport_noise: bool,
+    indices: Arc<Vec<usize>>,
+}
+
 struct ConsoleApp {
     events_tx: SyncSender<Event>,
     events_rx: Receiver<Event>,
@@ -63,6 +71,8 @@ struct ConsoleApp {
     current_session: u64,
     selected: Option<usize>,
     show_details: bool,
+    filter_revision: u64,
+    filter_cache: Option<FilterCache>,
 }
 
 impl Default for ConsoleApp {
@@ -76,6 +86,7 @@ impl Default for ConsoleApp {
             search: String::new(), status: "Ready".to_owned(), running: false, paused: false, follow: true,
             show_debug: false, show_transport_noise: false, pretty_json: true, total_received: 0,
             dropped_lines: 0, capture_drops, terminal_status, current_session: 0, selected: None, show_details: false,
+            filter_revision: 0, filter_cache: None,
         }
     }
 }
@@ -142,6 +153,7 @@ impl ConsoleApp {
         self.lines.clear();
         self.pending_lines.clear();
         self.selected = None;
+        self.filter_revision = self.filter_revision.wrapping_add(1);
         // Bound the drain so continuous output cannot keep the UI callback here forever.
         for _ in 0..EVENT_QUEUE_CAPACITY {
             match self.events_rx.try_recv() {
@@ -190,6 +202,7 @@ impl ConsoleApp {
         let searchable = format!("{} {} {}", text.to_lowercase(), bounded.to_lowercase(), stream.to_lowercase());
         let transport_noise = looks_like_noise(&text);
         self.lines.push_back(LogLine { time: Local::now().format("%H:%M:%S%.3f").to_string(), stream, severity, text, raw: bounded, searchable, transport_noise });
+        self.filter_revision = self.filter_revision.wrapping_add(1);
     }
 
     fn matches(&self, line: &LogLine, query: &str) -> bool {
@@ -198,11 +211,28 @@ impl ConsoleApp {
         query.is_empty() || line.searchable.contains(query)
     }
 
-    fn visible_indices(&self) -> Vec<usize> {
+    fn visible_indices(&mut self) -> Arc<Vec<usize>> {
         let query = self.search.trim().to_lowercase();
-        self.lines.iter().enumerate()
+        if let Some(cache) = &self.filter_cache {
+            if cache.revision == self.filter_revision
+                && cache.query == query
+                && cache.show_debug == self.show_debug
+                && cache.show_transport_noise == self.show_transport_noise
+            {
+                return Arc::clone(&cache.indices);
+            }
+        }
+        let indices = Arc::new(self.lines.iter().enumerate()
             .filter_map(|(index, line)| self.matches(line, &query).then_some(index))
-            .collect()
+            .collect());
+        self.filter_cache = Some(FilterCache {
+            revision: self.filter_revision,
+            query,
+            show_debug: self.show_debug,
+            show_transport_noise: self.show_transport_noise,
+            indices: Arc::clone(&indices),
+        });
+        indices
     }
 
     fn export(&mut self) {
@@ -770,6 +800,19 @@ mod tests {
         assert_eq!(app.visible_indices().len(), 1);
         app.search = "missing-value".to_owned();
         assert!(app.visible_indices().is_empty());
+    }
+
+    #[test]
+    fn filter_cache_reuses_results_and_invalidates_on_new_lines() {
+        let mut app = ConsoleApp::default();
+        app.accept_line("stdout".to_owned(), "first".to_owned());
+        let first = app.visible_indices();
+        let second = app.visible_indices();
+        assert!(Arc::ptr_eq(&first, &second));
+        app.search = "second".to_owned();
+        assert!(app.visible_indices().is_empty());
+        app.accept_line("stdout".to_owned(), "second".to_owned());
+        assert_eq!(app.visible_indices().len(), 1);
     }
 
     #[test]
