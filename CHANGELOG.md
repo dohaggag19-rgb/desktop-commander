@@ -7,7 +7,7 @@
 - Isolate process output and terminal status by session to prevent stale events after restart.
 - Virtualize feed rendering, reuse filter snapshots, and refresh results immediately after filter/history controls change.
 - Improve ANSI OSC/DCS stripping and add regression coverage for both terminators.
-- Add copy-source support, clearer export semantics, explicit startup/stopping states, and a noninteractive default package command.
+- Add copy-source support, timestamped exports with metadata, clearer export semantics, explicit startup/stopping states, lower idle repaint frequency, and a noninteractive default package command.
 - Add regression tests for ANSI handling, JSON formatting, queue pressure, oversized lines, session isolation, formatted-output bounds, and terminal status delivery.
 
 ## 0.2.1
