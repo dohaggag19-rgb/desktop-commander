@@ -399,7 +399,11 @@ fn finish_agent(events: &SyncSender<Event>, terminal_status: &Arc<Mutex<Option<(
     // The terminal mailbox is independent of the bounded output queue, so a full
     // log queue cannot leave the UI stuck in the running state after process exit.
     if let Ok(mut terminal) = terminal_status.lock() {
-        *terminal = Some((session, status.clone()));
+        // A delayed older worker must not overwrite a newer session's final state.
+        let should_replace = terminal.as_ref().map_or(true, |(existing, _)| session >= *existing);
+        if should_replace {
+            *terminal = Some((session, status.clone()));
+        }
     }
     let _ = events.try_send(Event::Exited { session, text: status });
 }
@@ -684,6 +688,18 @@ mod tests {
         app.accept_line("stdout".to_owned(), input);
         assert_eq!(app.lines.len(), 1);
         assert!(app.lines[0].text.chars().count() <= MAX_LINE_CHARS);
+    }
+
+    #[test]
+    fn older_session_cannot_overwrite_newer_terminal_status() {
+        let (tx, _rx) = mpsc::sync_channel(0);
+        let terminal_status = Arc::new(Mutex::new(None));
+        finish_agent(&tx, &terminal_status, 2, "new session finished".to_owned());
+        finish_agent(&tx, &terminal_status, 1, "old session finished late".to_owned());
+        assert_eq!(
+            terminal_status.lock().unwrap().as_ref(),
+            Some(&(2, "new session finished".to_owned()))
+        );
     }
 
     #[test]
