@@ -2,7 +2,7 @@ use chrono::Local;
 use eframe::egui::{self, Align, Color32, FontId, RichText, ScrollArea, Stroke, TextStyle, Vec2};
 use serde_json::Value;
 use std::collections::VecDeque;
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc::{self, Receiver, Sender, SyncSender, TryRecvError}, Arc, Mutex};
@@ -208,9 +208,8 @@ impl ConsoleApp {
     fn export(&mut self) {
         let body = self.lines.iter().map(|l| format!("{} [{}] [{}] {}\n", l.time, l.stream, l.severity.label(), l.text)).collect::<String>();
         let stamp = Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
-        let filename = format!("desktop-commander-console-{stamp}.log");
-        let path = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.join(&filename)))
-            .unwrap_or_else(|| std::path::PathBuf::from(&filename));
+        let directory = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf()))
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")));
         let header = format!(
             "# Desktop Commander Console v{APP_VERSION}\n# Exported: {}\n# Retained entries: {}\n# Capture drops: {}\n# Retained/paused evictions: {}\n\n",
             Local::now().format("%Y-%m-%d %H:%M:%S%.3f %:z"),
@@ -219,7 +218,26 @@ impl ConsoleApp {
             self.dropped_lines
         );
         let output = format!("{header}{body}");
-        match std::fs::write(&path, output) {
+        // Create exclusively so even repeated exports in the same millisecond never overwrite a prior log.
+        let mut created = None;
+        for suffix in 0..1_000u32 {
+            let filename = if suffix == 0 {
+                format!("desktop-commander-console-{stamp}.log")
+            } else {
+                format!("desktop-commander-console-{stamp}-{suffix}.log")
+            };
+            let candidate = directory.join(filename);
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
+                Ok(file) => { created = Some((candidate, file)); break; }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => { self.status = format!("Export failed: {e}"); return; }
+            }
+        }
+        let Some((path, mut file)) = created else {
+            self.status = "Export failed: could not allocate a unique filename.".to_owned();
+            return;
+        };
+        match file.write_all(output.as_bytes()) {
             Ok(()) => self.status = format!("Log exported: {}", path.display()),
             Err(e) => self.status = format!("Export failed: {e}"),
         }
