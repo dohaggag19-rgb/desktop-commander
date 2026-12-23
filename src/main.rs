@@ -22,7 +22,7 @@ const GREEN: Color32 = Color32::from_rgb(88, 205, 151);
 const YELLOW: Color32 = Color32::from_rgb(245, 190, 91);
 const RED: Color32 = Color32::from_rgb(255, 112, 123);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Severity { Info, Success, Warning, Error, Debug, Output }
 impl Severity {
     fn label(self) -> &'static str {
@@ -424,7 +424,7 @@ fn format_json_event(value: &Value, stream: &str, pretty_json: bool) -> (Severit
         let formatted = if pretty_json { serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string()) } else { value.to_string() };
         return (Severity::Output, formatted);
     }
-    if let Some(array) = value.as_array() {
+    if value.is_array() {
         return (Severity::Output, format!("JSON array · {}", compact_json(value, 320)));
     }
     (Severity::Output, value.to_string())
@@ -489,4 +489,29 @@ mod tests {
     fn truncates_long_lines_without_panicking() {
         assert_eq!(truncate_chars("abcdef", 4), "abc…");
     }
+}
+
+
+fn main() -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title(format!("Desktop Commander Console v{APP_VERSION}"))
+            .with_inner_size([1180.0, 760.0])
+            .with_min_inner_size([850.0, 560.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Desktop Commander Console",
+        options,
+        Box::new(|cc| {
+            let mut style = (*cc.egui_ctx.style()).clone();
+            style.visuals.dark_mode = true;
+            style.visuals.window_fill = BG;
+            style.visuals.panel_fill = PANEL;
+            style.visuals.override_text_color = Some(TEXT);
+            style.spacing.item_spacing = Vec2::new(8.0, 7.0);
+            cc.egui_ctx.set_style(style);
+            Ok(Box::<ConsoleApp>::default())
+        }),
+    )
 }
