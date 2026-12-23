@@ -6,14 +6,15 @@ A small native Rust/egui Windows desktop application that turns output emitted b
 
 ## Version 0.2.2
 
-- Drain paused output before newer events when resuming, with one shared per-frame event budget.
-- Bound the event channel, paused backlog, retained history, raw line size, and formatted output size.
+- Drain paused output before newer events on resume and cap per-frame processing to keep the interface responsive.
+- Bound the event channel, paused backlog, retained history, raw line buffering, and formatted output; use lower defaults to limit memory use.
 - Read stdout/stderr incrementally so a single oversized line cannot allocate an unbounded buffer.
 - Isolate process events by session so late output from an older process cannot contaminate a restarted session.
-- Cache filter results needed per line and calculate visible indices once per frame and virtualize feed rows.
-- Keep selected-event indexing stable as retained history is evicted.
+- Virtualize feed rows and reuse cached search/noise data to reduce rendering and filtering work.
+- Keep selected-event indexing stable as retained history is evicted and refresh filtering immediately after control changes.
+- Show distinct starting, running, stopping, and stopped states; clarify that stdin is disabled.
+- Support copying visible results and the selected cleaned source line; label export as exporting all retained entries.
 - Count capture drops separately from retained/paused history evictions.
-- Improve filter clearing, copy feedback, and local-command safety guidance.
 - Add regression tests for ANSI handling, JSON formatting, queue pressure, oversized lines, session isolation, formatted-output bounds, and terminal status delivery.
 
 ## Version 0.2.1
@@ -57,11 +58,11 @@ The executable is created at `target/release/desktop-commander-console.exe`.
 1. Launch the application.
 2. Review the configured startup command.
 3. Select **Start** to launch the process.
-4. Use search, pause, and filters to inspect output.
-5. Select an event or double-click it to open raw details.
-6. Export the retained feed when needed.
+4. Use search, pause, and filters to inspect output. The feed is virtualized so only visible rows are rendered.
+5. Select an event or double-click it to open cleaned source details; the source view removes ANSI control sequences and is bounded to avoid excessive memory use.
+6. Use **Copy visible** for the current filter, **Copy source** for a selected entry, or **Export all** to write the retained feed.
 
-The default command is `npx.cmd @wonderwhy-er/desktop-commander@latest remote`. It is editable in the application. The app launches the configured process and displays its stdout/stderr; it does not independently access the AI conversation or intercept remote traffic.
+The default command is `npx.cmd --yes @wonderwhy-er/desktop-commander@latest remote`; `--yes` prevents an interactive package-install confirmation from blocking the captured process. It is editable in the application. The app launches the configured process and displays its stdout/stderr; it does not independently access the AI conversation or intercept remote traffic.
 
 When output exceeds queue capacity, some lines may be dropped to avoid blocking the reader threads. The application reports those capture drops separately from older entries evicted from its retained history.
 
