@@ -7,7 +7,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc::{self, Receiver, Sender, SyncSender, TryRecvError}, Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_LINES: usize = 2_000;
@@ -487,21 +487,63 @@ fn run_agent(command_line: String, session: u64, events: SyncSender<Event>, cont
         Err(e) => { finish_agent(&events, &terminal_status, session, format!("Could not start process: {e}")); return; }
     };
     let _ = events.try_send(Event::Status { session, text: "Process started; waiting for output…".to_owned() });
-    if let Some(stdout) = child.stdout.take() { spawn_reader(stdout, session, "stdout", events.clone(), Arc::clone(&capture_drops)); }
-    if let Some(stderr) = child.stderr.take() { spawn_reader(stderr, session, "stderr", events.clone(), Arc::clone(&capture_drops)); }
+    let (reader_done_tx, reader_done_rx) = mpsc::channel();
+    let mut reader_count = 0usize;
+    if let Some(stdout) = child.stdout.take() {
+        spawn_reader(stdout, session, "stdout", events.clone(), Arc::clone(&capture_drops), reader_done_tx.clone());
+        reader_count += 1;
+    }
+    if let Some(stderr) = child.stderr.take() {
+        spawn_reader(stderr, session, "stderr", events.clone(), Arc::clone(&capture_drops), reader_done_tx.clone());
+        reader_count += 1;
+    }
+    drop(reader_done_tx);
 
     loop {
         match controls.try_recv() {
-            Ok(Control::Stop) => { stop_process_tree(&mut child); finish_agent(&events, &terminal_status, session, "Process stopped by user.".to_owned()); return; }
-            Err(TryRecvError::Disconnected) => { stop_process_tree(&mut child); finish_agent(&events, &terminal_status, session, "Viewer closed; process stopped.".to_owned()); return; }
+            Ok(Control::Stop) => {
+                stop_process_tree(&mut child);
+                wait_for_readers(&reader_done_rx, reader_count, Duration::from_millis(250));
+                finish_agent(&events, &terminal_status, session, "Process stopped by user.".to_owned());
+                return;
+            }
+            Err(TryRecvError::Disconnected) => {
+                stop_process_tree(&mut child);
+                wait_for_readers(&reader_done_rx, reader_count, Duration::from_millis(250));
+                finish_agent(&events, &terminal_status, session, "Viewer closed; process stopped.".to_owned());
+                return;
+            }
             Err(TryRecvError::Empty) => {}
         }
         match child.try_wait() {
-            Ok(Some(status)) => { finish_agent(&events, &terminal_status, session, format!("Process exited: {status}")); return; }
+            Ok(Some(status)) => {
+                wait_for_readers(&reader_done_rx, reader_count, Duration::from_millis(250));
+                finish_agent(&events, &terminal_status, session, format!("Process exited: {status}"));
+                return;
+            }
             Ok(None) => thread::sleep(Duration::from_millis(70)),
-            Err(e) => { finish_agent(&events, &terminal_status, session, format!("Could not check process status: {e}")); return; }
+            Err(e) => {
+                stop_process_tree(&mut child);
+                wait_for_readers(&reader_done_rx, reader_count, Duration::from_millis(250));
+                finish_agent(&events, &terminal_status, session, format!("Could not check process status: {e}"));
+                return;
+            }
         }
     }
+}
+
+fn wait_for_readers(done: &Receiver<()>, count: usize, timeout: Duration) -> usize {
+    let deadline = Instant::now() + timeout;
+    let mut completed = 0usize;
+    while completed < count {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() { break; }
+        match done.recv_timeout(remaining) {
+            Ok(()) => completed += 1,
+            Err(mpsc::RecvTimeoutError::Timeout) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    completed
 }
 
 fn finish_agent(events: &SyncSender<Event>, terminal_status: &Arc<Mutex<Option<(u64, String)>>>, session: u64, status: String) {
@@ -570,7 +612,7 @@ fn read_bounded_line<R: BufRead>(reader: &mut R, buffer: &mut Vec<u8>) -> io::Re
     Ok(Some(line))
 }
 
-fn spawn_reader<R: std::io::Read + Send + 'static>(reader: R, session: u64, stream: &'static str, events: SyncSender<Event>, capture_drops: Arc<AtomicU64>) {
+fn spawn_reader<R: std::io::Read + Send + 'static>(reader: R, session: u64, stream: &'static str, events: SyncSender<Event>, capture_drops: Arc<AtomicU64>, done: Sender<()>) {
     thread::spawn(move || {
         let mut reader = BufReader::new(reader);
         let mut buffer = Vec::with_capacity(MAX_LINE_BYTES.min(8_192));
@@ -589,6 +631,7 @@ fn spawn_reader<R: std::io::Read + Send + 'static>(reader: R, session: u64, stre
                 }
             }
         }
+        let _ = done.send(());
     });
 }
 
@@ -873,6 +916,20 @@ mod tests {
         assert!(first.ends_with('…'));
         assert_eq!(read_bounded_line(&mut reader, &mut buffer).unwrap().as_deref(), Some("next line"));
         assert!(read_bounded_line(&mut reader, &mut buffer).unwrap().is_none());
+    }
+
+    #[test]
+    fn reader_wait_returns_when_no_readers_exist() {
+        let (_tx, rx) = mpsc::channel::<()>();
+        assert_eq!(wait_for_readers(&rx, 0, Duration::from_millis(1)), 0);
+    }
+
+    #[test]
+    fn reader_wait_is_bounded_when_a_pipe_never_closes() {
+        let (_tx, rx) = mpsc::channel::<()>();
+        let start = Instant::now();
+        assert_eq!(wait_for_readers(&rx, 1, Duration::from_millis(10)), 0);
+        assert!(start.elapsed() < Duration::from_secs(1));
     }
 
     #[test]
