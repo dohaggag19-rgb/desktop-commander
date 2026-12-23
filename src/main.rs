@@ -586,6 +586,14 @@ mod tests {
         assert_eq!(truncate_chars("abcdef", 4), "abc…");
     }
     #[test]
+    fn terminal_status_survives_full_event_queue() {
+        let (tx, _rx) = mpsc::sync_channel(0);
+        let terminal_status = Arc::new(Mutex::new(None));
+        finish_agent(&tx, &terminal_status, "Process exited: success".to_owned());
+        assert_eq!(terminal_status.lock().unwrap().as_deref(), Some("Process exited: success"));
+    }
+
+    #[test]
     fn full_event_queue_drops_and_counts_line_without_blocking() {
         let (tx, _rx) = mpsc::sync_channel(0);
         let dropped = AtomicU64::new(0);
