@@ -99,6 +99,12 @@ impl ConsoleApp {
         let (control_tx, control_rx) = mpsc::channel();
         self.current_session = self.current_session.wrapping_add(1).max(1);
         let session = self.current_session;
+        // Give every run a fresh bounded queue. Dropping the previous receiver
+        // disconnects stale reader threads so they cannot consume the new run's
+        // queue capacity or delay its first events.
+        let (events_tx, events_rx) = mpsc::sync_channel(EVENT_QUEUE_CAPACITY);
+        self.events_tx = events_tx;
+        self.events_rx = events_rx;
         let tx = self.events_tx.clone();
         let capture_drops = Arc::clone(&self.capture_drops);
         let terminal_status = Arc::clone(&self.terminal_status);
