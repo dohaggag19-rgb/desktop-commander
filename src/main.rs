@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::thread;
 use std::time::Duration;
 
@@ -39,7 +39,7 @@ enum Event { Line { stream: String, text: String }, Status(String), Exited(Strin
 enum Control { Stop }
 
 struct ConsoleApp {
-    events_tx: Sender<Event>,
+    events_tx: SyncSender<Event>,
     events_rx: Receiver<Event>,
     control_tx: Option<Sender<Control>>,
     lines: VecDeque<LogLine>,
@@ -61,7 +61,7 @@ struct ConsoleApp {
 
 impl Default for ConsoleApp {
     fn default() -> Self {
-        let (events_tx, events_rx) = mpsc::channel();
+        let (events_tx, events_rx) = mpsc::sync_channel(16_000);
         Self {
             events_tx, events_rx, control_tx: None, lines: VecDeque::new(), pending_lines: VecDeque::new(),
             startup_command: "npx.cmd @wonderwhy-er/desktop-commander@latest remote".to_owned(),
@@ -91,22 +91,33 @@ impl ConsoleApp {
     }
 
     fn drain_events(&mut self) {
+        // Use one per-frame budget across both queues. Drain older paused events first
+        // so newly received output can never overtake the backlog on resume.
+        let mut budget = 1_000usize;
         if !self.paused {
-            for _ in 0..350 {
-                if let Some((stream, text)) = self.pending_lines.pop_front() { self.accept_line(stream, text); }
-                else { break; }
+            while budget > 0 {
+                match self.pending_lines.pop_front() {
+                    Some((stream, text)) => { self.accept_line(stream, text); budget -= 1; }
+                    None => break,
+                }
             }
         }
-        for _ in 0..1_000 {
+        while budget > 0 {
             match self.events_rx.try_recv() {
                 Ok(Event::Line { stream, text }) => {
                     if self.paused {
-                        if self.pending_lines.len() >= MAX_PENDING { self.pending_lines.pop_front(); self.dropped_lines += 1; }
+                        if self.pending_lines.len() >= MAX_PENDING {
+                            self.pending_lines.pop_front();
+                            self.dropped_lines = self.dropped_lines.saturating_add(1);
+                        }
                         self.pending_lines.push_back((stream, text));
-                    } else { self.accept_line(stream, text); }
+                    } else {
+                        self.accept_line(stream, text);
+                    }
+                    budget -= 1;
                 }
-                Ok(Event::Status(s)) => self.status = s,
-                Ok(Event::Exited(s)) => { self.status = s; self.running = false; self.control_tx = None; }
+                Ok(Event::Status(s)) => { self.status = s; budget -= 1; }
+                Ok(Event::Exited(s)) => { self.status = s; self.running = false; self.control_tx = None; budget -= 1; }
                 Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
             }
         }
@@ -118,7 +129,15 @@ impl ConsoleApp {
         if clean.trim().is_empty() { return; }
         let bounded = truncate_chars(&clean, MAX_LINE_CHARS);
         let (severity, text) = classify_and_format(&bounded, &stream, self.pretty_json);
-        if self.lines.len() >= MAX_LINES { self.lines.pop_front(); self.dropped_lines += 1; }
+        if self.lines.len() >= MAX_LINES {
+            self.lines.pop_front();
+            self.dropped_lines = self.dropped_lines.saturating_add(1);
+            self.selected = match self.selected {
+                Some(0) => None,
+                Some(index) => Some(index - 1),
+                None => None,
+            };
+        }
         let searchable = format!("{} {} {}", text.to_lowercase(), bounded.to_lowercase(), stream.to_lowercase());
         self.lines.push_back(LogLine { time: Local::now().format("%H:%M:%S%.3f").to_string(), stream, severity, text, raw: bounded, searchable });
     }
@@ -173,7 +192,11 @@ impl eframe::App for ConsoleApp {
                     if !self.running {
                         if ui.add_sized(Vec2::new(124.0, 34.0), egui::Button::new(RichText::new("▶  Start").strong()).fill(Color32::from_rgb(38, 100, 82))).clicked() { self.start(); }
                     } else if ui.add_sized(Vec2::new(124.0, 34.0), egui::Button::new(RichText::new("■  Stop").strong()).fill(Color32::from_rgb(125, 53, 63))).clicked() { self.stop(); }
-                    if ui.add_sized(Vec2::new(88.0, 34.0), egui::Button::new("Clear").fill(CARD)).clicked() { self.lines.clear(); self.selected = None; }
+                    if ui.add_sized(Vec2::new(88.0, 34.0), egui::Button::new("Clear").fill(CARD)).clicked() {
+                        self.lines.clear();
+                        self.pending_lines.clear();
+                        self.selected = None;
+                    }
                 });
                 ui.add_space(15.0);
                 ui.separator();
@@ -275,7 +298,7 @@ impl eframe::App for ConsoleApp {
     }
 }
 
-fn run_agent(command_line: String, events: Sender<Event>, controls: Receiver<Control>) {
+fn run_agent(command_line: String, events: SyncSender<Event>, controls: Receiver<Control>) {
     let _ = events.send(Event::Status("Launching configured command…".to_owned()));
     #[cfg(target_os = "windows")]
     let child_result = Command::new("cmd.exe").args(["/D", "/S", "/C", command_line.as_str()])
@@ -315,7 +338,7 @@ fn stop_process_tree(child: &mut Child) {
 #[cfg(not(target_os = "windows"))]
 fn stop_process_tree(child: &mut Child) { let _ = child.kill(); let _ = child.wait(); }
 
-fn spawn_reader<R: std::io::Read + Send + 'static>(reader: R, stream: &'static str, events: Sender<Event>) {
+fn spawn_reader<R: std::io::Read + Send + 'static>(reader: R, stream: &'static str, events: SyncSender<Event>) {
     thread::spawn(move || {
         for line in BufReader::new(reader).lines() {
             match line {
@@ -493,6 +516,17 @@ mod tests {
     #[test]
     fn truncates_long_lines_without_panicking() {
         assert_eq!(truncate_chars("abcdef", 4), "abc…");
+    }
+    #[test]
+    fn strips_carriage_returns_and_terminal_sequences() {
+        assert_eq!(strip_ansi("first\r\n\u{1b}]0;title\u{7}second"), "first\nsecond");
+    }
+    #[test]
+    fn formats_json_without_panicking_on_nested_values() {
+        let value = serde_json::json!({"jsonrpc":"2.0","id":"x","result":{"content":[{"type":"text","text":"ok"}],"metadata":{"items":[1,2,3]}}});
+        let (severity, text) = format_json_event(&value, "stdout", true);
+        assert_eq!(severity, Severity::Success);
+        assert!(text.contains("Tool result"));
     }
 }
 
