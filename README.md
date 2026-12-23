@@ -10,11 +10,11 @@ A small native Rust/egui Windows desktop application that turns output emitted b
 - Bound the event channel, paused backlog, retained history, raw line size, and formatted output size.
 - Read stdout/stderr incrementally so a single oversized line cannot allocate an unbounded buffer.
 - Isolate process events by session so late output from an older process cannot contaminate a restarted session.
-- Cache filter results needed per line and calculate visible indices once per frame.
+- Cache filter results needed per line and calculate visible indices once per frame and virtualize feed rows.
 - Keep selected-event indexing stable as retained history is evicted.
 - Count capture drops separately from retained/paused history evictions.
 - Improve filter clearing, copy feedback, and local-command safety guidance.
-- Add regression tests for ANSI handling, JSON formatting, queue pressure, oversized lines, session isolation, and terminal status delivery.
+- Add regression tests for ANSI handling, JSON formatting, queue pressure, oversized lines, session isolation, formatted-output bounds, and terminal status delivery.
 
 ## Version 0.2.1
 
@@ -24,7 +24,7 @@ A small native Rust/egui Windows desktop application that turns output emitted b
 ## Version 0.2.0
 
 - Format MCP/JSON-RPC event labels, including tool names, call IDs, arguments, and text results where present.
-- Inspect raw events on demand.
+- Inspect the cleaned source line on demand.
 - Bound the retained feed and paused queue.
 - Remove ANSI escape sequences and truncate oversized lines.
 - Show timestamps and retained/visible counters.
