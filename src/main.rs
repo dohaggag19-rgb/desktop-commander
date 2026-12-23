@@ -37,7 +37,7 @@ impl Severity {
 
 #[derive(Clone)]
 struct LogLine { time: String, stream: String, severity: Severity, text: String, raw: String, searchable: String, transport_noise: bool }
-enum Event { Line { stream: String, text: String }, Status(String), Exited(String) }
+enum Event { Line { session: u64, stream: String, text: String }, Status { session: u64, text: String }, Exited { session: u64, text: String } }
 enum Control { Stop }
 
 struct ConsoleApp {
@@ -58,7 +58,8 @@ struct ConsoleApp {
     total_received: u64,
     dropped_lines: u64,
     capture_drops: Arc<AtomicU64>,
-    terminal_status: Arc<Mutex<Option<String>>>,
+    terminal_status: Arc<Mutex<Option<(u64, String)>>>,
+    current_session: u64,
     selected: Option<usize>,
     show_details: bool,
 }
@@ -73,7 +74,7 @@ impl Default for ConsoleApp {
             startup_command: "npx.cmd @wonderwhy-er/desktop-commander@latest remote".to_owned(),
             search: String::new(), status: "Ready".to_owned(), running: false, paused: false, follow: true,
             show_debug: false, show_transport_noise: false, pretty_json: true, total_received: 0,
-            dropped_lines: 0, capture_drops, terminal_status, selected: None, show_details: false,
+            dropped_lines: 0, capture_drops, terminal_status, current_session: 0, selected: None, show_details: false,
         }
     }
 }
@@ -84,6 +85,8 @@ impl ConsoleApp {
         let command = self.startup_command.trim().to_owned();
         if command.is_empty() { self.status = "Enter a startup command.".to_owned(); return; }
         let (control_tx, control_rx) = mpsc::channel();
+        self.current_session = self.current_session.wrapping_add(1).max(1);
+        let session = self.current_session;
         let tx = self.events_tx.clone();
         let capture_drops = Arc::clone(&self.capture_drops);
         let terminal_status = Arc::clone(&self.terminal_status);
@@ -91,7 +94,7 @@ impl ConsoleApp {
         self.status = "Starting process…".to_owned();
         self.running = true;
         self.control_tx = Some(control_tx);
-        thread::spawn(move || run_agent(command, tx, control_rx, capture_drops, terminal_status));
+        thread::spawn(move || run_agent(command, session, tx, control_rx, capture_drops, terminal_status));
     }
 
     fn stop(&mut self) {
@@ -113,7 +116,7 @@ impl ConsoleApp {
         }
         while budget > 0 {
             match self.events_rx.try_recv() {
-                Ok(Event::Line { stream, text }) => {
+                Ok(Event::Line { session, stream, text }) if session == self.current_session => {
                     if self.paused {
                         if self.pending_lines.len() >= MAX_PENDING {
                             self.pending_lines.pop_front();
@@ -125,8 +128,9 @@ impl ConsoleApp {
                     }
                     budget -= 1;
                 }
-                Ok(Event::Status(s)) => { self.status = s; budget -= 1; }
-                Ok(Event::Exited(s)) => { self.status = s; self.running = false; self.control_tx = None; budget -= 1; }
+                Ok(Event::Status { session, text }) if session == self.current_session => { self.status = text; budget -= 1; }
+                Ok(Event::Exited { session, text }) if session == self.current_session => { self.status = text; self.running = false; self.control_tx = None; budget -= 1; }
+                Ok(_) => { budget -= 1; }
                 Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
             }
         }
@@ -141,12 +145,13 @@ impl ConsoleApp {
         for _ in 0..16_000 {
             match self.events_rx.try_recv() {
                 Ok(Event::Line { .. }) => {},
-                Ok(Event::Status(status)) => self.status = status,
-                Ok(Event::Exited(status)) => {
-                    self.status = status;
+                Ok(Event::Status { session, text }) if session == self.current_session => self.status = text,
+                Ok(Event::Exited { session, text }) if session == self.current_session => {
+                    self.status = text;
                     self.running = false;
                     self.control_tx = None;
                 }
+                Ok(_) => {},
                 Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
             }
         }
@@ -155,10 +160,12 @@ impl ConsoleApp {
 
     fn sync_terminal_status(&mut self) {
         let terminal = self.terminal_status.lock().ok().and_then(|mut status| status.take());
-        if let Some(status) = terminal {
-            self.status = status;
-            self.running = false;
-            self.control_tx = None;
+        if let Some((session, status)) = terminal {
+            if session == self.current_session {
+                self.status = status;
+                self.running = false;
+                self.control_tx = None;
+            }
         }
     }
 
@@ -348,8 +355,8 @@ impl eframe::App for ConsoleApp {
     }
 }
 
-fn run_agent(command_line: String, events: SyncSender<Event>, controls: Receiver<Control>, capture_drops: Arc<AtomicU64>, terminal_status: Arc<Mutex<Option<String>>>) {
-    let _ = events.try_send(Event::Status("Launching configured command…".to_owned()));
+fn run_agent(command_line: String, session: u64, events: SyncSender<Event>, controls: Receiver<Control>, capture_drops: Arc<AtomicU64>, terminal_status: Arc<Mutex<Option<(u64, String)>>>) {
+    let _ = events.try_send(Event::Status { session, text: "Launching configured command…".to_owned() });
     #[cfg(target_os = "windows")]
     let child_result = Command::new("cmd.exe").args(["/D", "/S", "/C", command_line.as_str()])
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
@@ -359,33 +366,33 @@ fn run_agent(command_line: String, events: SyncSender<Event>, controls: Receiver
 
     let mut child = match child_result {
         Ok(child) => child,
-        Err(e) => { finish_agent(&events, &terminal_status, format!("Could not start process: {e}")); return; }
+        Err(e) => { finish_agent(&events, &terminal_status, session, format!("Could not start process: {e}")); return; }
     };
-    let _ = events.try_send(Event::Status("Process started; waiting for output…".to_owned()));
-    if let Some(stdout) = child.stdout.take() { spawn_reader(stdout, "stdout", events.clone(), Arc::clone(&capture_drops)); }
-    if let Some(stderr) = child.stderr.take() { spawn_reader(stderr, "stderr", events.clone(), Arc::clone(&capture_drops)); }
+    let _ = events.try_send(Event::Status { session, text: "Process started; waiting for output…".to_owned() });
+    if let Some(stdout) = child.stdout.take() { spawn_reader(stdout, session, "stdout", events.clone(), Arc::clone(&capture_drops)); }
+    if let Some(stderr) = child.stderr.take() { spawn_reader(stderr, session, "stderr", events.clone(), Arc::clone(&capture_drops)); }
 
     loop {
         match controls.try_recv() {
-            Ok(Control::Stop) => { stop_process_tree(&mut child); finish_agent(&events, &terminal_status, "Process stopped by user.".to_owned()); return; }
-            Err(TryRecvError::Disconnected) => { stop_process_tree(&mut child); finish_agent(&events, &terminal_status, "Viewer closed; process stopped.".to_owned()); return; }
+            Ok(Control::Stop) => { stop_process_tree(&mut child); finish_agent(&events, &terminal_status, session, "Process stopped by user.".to_owned()); return; }
+            Err(TryRecvError::Disconnected) => { stop_process_tree(&mut child); finish_agent(&events, &terminal_status, session, "Viewer closed; process stopped.".to_owned()); return; }
             Err(TryRecvError::Empty) => {}
         }
         match child.try_wait() {
-            Ok(Some(status)) => { finish_agent(&events, &terminal_status, format!("Process exited: {status}")); return; }
+            Ok(Some(status)) => { finish_agent(&events, &terminal_status, session, format!("Process exited: {status}")); return; }
             Ok(None) => thread::sleep(Duration::from_millis(70)),
-            Err(e) => { finish_agent(&events, &terminal_status, format!("Could not check process status: {e}")); return; }
+            Err(e) => { finish_agent(&events, &terminal_status, session, format!("Could not check process status: {e}")); return; }
         }
     }
 }
 
-fn finish_agent(events: &SyncSender<Event>, terminal_status: &Arc<Mutex<Option<String>>>, status: String) {
+fn finish_agent(events: &SyncSender<Event>, terminal_status: &Arc<Mutex<Option<(u64, String)>>>, session: u64, status: String) {
     // The terminal mailbox is independent of the bounded output queue, so a full
     // log queue cannot leave the UI stuck in the running state after process exit.
     if let Ok(mut terminal) = terminal_status.lock() {
-        *terminal = Some(status.clone());
+        *terminal = Some((session, status.clone()));
     }
-    let _ = events.try_send(Event::Exited(status));
+    let _ = events.try_send(Event::Exited { session, text: status });
 }
 
 #[cfg(target_os = "windows")]
@@ -399,6 +406,7 @@ fn stop_process_tree(child: &mut Child) { let _ = child.kill(); let _ = child.wa
 
 fn try_send_line(
     events: &SyncSender<Event>,
+    session: u64,
     stream: &str,
     text: String,
     capture_drops: &AtomicU64,
@@ -406,7 +414,7 @@ fn try_send_line(
     // Truncate before enqueueing so oversized lines cannot occupy unbounded space
     // while waiting in the bounded event queue.
     let text = truncate_chars(&text, MAX_LINE_CHARS);
-    let result = events.try_send(Event::Line { stream: stream.to_owned(), text });
+    let result = events.try_send(Event::Line { session, stream: stream.to_owned(), text });
     if matches!(&result, Err(mpsc::TrySendError::Full(_))) {
         capture_drops.fetch_add(1, Ordering::Relaxed);
     }
@@ -440,13 +448,13 @@ fn read_bounded_line<R: BufRead>(reader: &mut R, buffer: &mut Vec<u8>) -> io::Re
     Ok(Some(line))
 }
 
-fn spawn_reader<R: std::io::Read + Send + 'static>(reader: R, stream: &'static str, events: SyncSender<Event>, capture_drops: Arc<AtomicU64>) {
+fn spawn_reader<R: std::io::Read + Send + 'static>(reader: R, session: u64, stream: &'static str, events: SyncSender<Event>, capture_drops: Arc<AtomicU64>) {
     thread::spawn(move || {
         let mut reader = BufReader::new(reader);
         let mut buffer = Vec::with_capacity(MAX_LINE_BYTES.min(8_192));
         loop {
             match read_bounded_line(&mut reader, &mut buffer) {
-                Ok(Some(text)) => match try_send_line(&events, stream, text, &capture_drops) {
+                Ok(Some(text)) => match try_send_line(&events, session, stream, text, &capture_drops) {
                     Ok(()) => {},
                     Err(mpsc::TrySendError::Full(_)) => {},
                     Err(mpsc::TrySendError::Disconnected(_)) => break,
@@ -454,7 +462,7 @@ fn spawn_reader<R: std::io::Read + Send + 'static>(reader: R, stream: &'static s
                 Ok(None) => break,
                 Err(e) => {
                     // Reader errors are best-effort status output; never block a pipe reader.
-                    let _ = events.try_send(Event::Line { stream: stream.to_owned(), text: format!("Read error: {e}") });
+                    let _ = events.try_send(Event::Line { session, stream: stream.to_owned(), text: format!("Read error: {e}") });
                     break;
                 }
             }
@@ -634,8 +642,8 @@ mod tests {
     fn terminal_status_survives_full_event_queue() {
         let (tx, _rx) = mpsc::sync_channel(0);
         let terminal_status = Arc::new(Mutex::new(None));
-        finish_agent(&tx, &terminal_status, "Process exited: success".to_owned());
-        assert_eq!(terminal_status.lock().unwrap().as_deref(), Some("Process exited: success"));
+        finish_agent(&tx, &terminal_status, 7, "Process exited: success".to_owned());
+        assert_eq!(terminal_status.lock().unwrap().as_ref(), Some(&(7, "Process exited: success".to_owned())));
     }
 
     #[test]
@@ -643,7 +651,7 @@ mod tests {
         let (tx, rx) = mpsc::sync_channel(1);
         let dropped = AtomicU64::new(0);
         let oversized = "x".repeat(MAX_LINE_CHARS + 100);
-        try_send_line(&tx, "stdout", oversized, &dropped).unwrap();
+        try_send_line(&tx, 1, "stdout", oversized, &dropped).unwrap();
         match rx.try_recv().unwrap() {
             Event::Line { text, .. } => {
                 assert_eq!(text.chars().count(), MAX_LINE_CHARS);
@@ -669,7 +677,7 @@ mod tests {
     fn full_event_queue_drops_and_counts_line_without_blocking() {
         let (tx, _rx) = mpsc::sync_channel(0);
         let dropped = AtomicU64::new(0);
-        let result = try_send_line(&tx, "stdout", "line".to_owned(), &dropped);
+        let result = try_send_line(&tx, 1, "stdout", "line".to_owned(), &dropped);
         assert!(matches!(result, Err(mpsc::TrySendError::Full(_))));
         assert_eq!(dropped.load(Ordering::Relaxed), 1);
     }
