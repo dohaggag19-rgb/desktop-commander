@@ -10,9 +10,10 @@ use std::thread;
 use std::time::Duration;
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
-const MAX_LINES: usize = 8_000;
-const MAX_PENDING: usize = 8_000;
-const MAX_LINE_CHARS: usize = 24_000;
+const MAX_LINES: usize = 4_000;
+const MAX_PENDING: usize = 2_000;
+const EVENT_QUEUE_CAPACITY: usize = 2_048;
+const MAX_LINE_CHARS: usize = 6_000;
 const MAX_LINE_BYTES: usize = MAX_LINE_CHARS * 4;
 const BG: Color32 = Color32::from_rgb(12, 16, 24);
 const PANEL: Color32 = Color32::from_rgb(19, 26, 38);
@@ -66,7 +67,7 @@ struct ConsoleApp {
 
 impl Default for ConsoleApp {
     fn default() -> Self {
-        let (events_tx, events_rx) = mpsc::sync_channel(16_000);
+        let (events_tx, events_rx) = mpsc::sync_channel(EVENT_QUEUE_CAPACITY);
         let capture_drops = Arc::new(AtomicU64::new(0));
         let terminal_status = Arc::new(Mutex::new(None));
         Self {
@@ -142,7 +143,7 @@ impl ConsoleApp {
         self.pending_lines.clear();
         self.selected = None;
         // Bound the drain so continuous output cannot keep the UI callback here forever.
-        for _ in 0..16_000 {
+        for _ in 0..EVENT_QUEUE_CAPACITY {
             match self.events_rx.try_recv() {
                 Ok(Event::Line { .. }) => {},
                 Ok(Event::Status { session, text }) if session == self.current_session => self.status = text,
@@ -174,7 +175,9 @@ impl ConsoleApp {
         let clean = strip_ansi(&raw_text);
         if clean.trim().is_empty() { return; }
         let bounded = truncate_chars(&clean, MAX_LINE_CHARS);
-        let (severity, text) = classify_and_format(&bounded, &stream, self.pretty_json);
+        let (severity, formatted) = classify_and_format(&bounded, &stream, self.pretty_json);
+        // Pretty-printed JSON can be much larger than its compact source.
+        let text = truncate_chars(&formatted, MAX_LINE_CHARS);
         if self.lines.len() >= MAX_LINES {
             self.lines.pop_front();
             self.dropped_lines = self.dropped_lines.saturating_add(1);
@@ -229,7 +232,7 @@ impl eframe::App for ConsoleApp {
                     ui.label(RichText::new(format!("Readable activity monitor  ·  v{APP_VERSION}")).size(11.5).color(MUTED));
                 });
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    let (label, color) = if self.running { ("● CONNECTED PROCESS", GREEN) } else { ("● PROCESS STOPPED", MUTED) };
+                    let (label, color) = if self.running { ("● PROCESS RUNNING", GREEN) } else { ("● PROCESS STOPPED", MUTED) };
                     ui.label(RichText::new(label).size(10.5).strong().color(color));
                 });
             });
@@ -240,7 +243,10 @@ impl eframe::App for ConsoleApp {
                 ui.label(RichText::new("AGENT").size(10.0).strong().color(MUTED));
                 ui.add_space(7.0);
                 ui.label(RichText::new("Startup command").strong().color(TEXT));
-                ui.add(egui::TextEdit::singleline(&mut self.startup_command).desired_width(f32::INFINITY).font(TextStyle::Monospace));
+                ui.add(egui::TextEdit::singleline(&mut self.startup_command)
+                    .desired_width(f32::INFINITY).font(TextStyle::Monospace)
+                    .hint_text("Command to run locally"))
+                    .on_hover_text("Runs this command through the local system shell. Only use commands you trust.");
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if !self.running {
@@ -261,7 +267,10 @@ impl eframe::App for ConsoleApp {
                 ui.checkbox(&mut self.show_debug, "Show debug");
                 ui.checkbox(&mut self.show_transport_noise, "Show transport noise");
                 ui.add_space(10.0);
-                ui.label(RichText::new("Filter").strong().color(TEXT));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Filter").strong().color(TEXT));
+                    if !self.search.is_empty() && ui.small_button("Clear").clicked() { self.search.clear(); }
+                });
                 ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search messages…").desired_width(f32::INFINITY));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
