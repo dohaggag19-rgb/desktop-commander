@@ -2,11 +2,12 @@
 
 ## 0.2.2
 
-- Preserve paused-feed order and share one per-frame event-processing budget.
-- Bound event queue capacity, paused backlog, retained history, raw line buffering, and formatted output size.
+- Preserve paused-feed order and cap per-frame event processing to protect UI responsiveness.
+- Tighten memory ceilings for the event queue, paused backlog, retained history, raw line buffering, and formatted output.
 - Isolate process output and terminal status by session to prevent stale events after restart.
-- Avoid repeated per-frame filter work by caching transport-noise classification and reusing visible indices and virtualizing rendered rows.
-- Improve search clearing, copy feedback, process status wording, and command safety guidance.
+- Virtualize feed rendering, reuse filter snapshots, and refresh results immediately after filter/history controls change.
+- Improve ANSI OSC/DCS stripping and add regression coverage for both terminators.
+- Add copy-source support, clearer export semantics, explicit startup/stopping states, and a noninteractive default package command.
 - Add regression tests for ANSI handling, JSON formatting, queue pressure, oversized lines, session isolation, formatted-output bounds, and terminal status delivery.
 
 ## 0.2.1
