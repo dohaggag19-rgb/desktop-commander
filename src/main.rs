@@ -327,7 +327,7 @@ impl eframe::App for ConsoleApp {
                         .clicked() {
                         self.clear_feed();
                         // The feed is cleared mid-frame, so discard the index snapshot too.
-                        visible_indices.clear();
+                        visible_indices = Arc::new(Vec::new());
                         visible_count = 0;
                     }
                 });
@@ -368,7 +368,7 @@ impl eframe::App for ConsoleApp {
                 ui.label(RichText::new("STATUS").size(10.0).strong().color(MUTED));
                 ui.label(RichText::new(&self.status).size(11.5).color(TEXT));
                 ui.add_space(8.0);
-                ui.horizontal(|ui| { ui.label(RichText::new("Lines processed").color(MUTED)); ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| { ui.label(RichText::new(self.total_received.to_string()).strong().color(TEXT)); }); });
+                ui.horizontal(|ui| { ui.label(RichText::new("Lines received").color(MUTED)); ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| { ui.label(RichText::new(self.total_received.to_string()).strong().color(TEXT)); }); });
                 ui.horizontal(|ui| { ui.label(RichText::new("Retained").color(MUTED)); ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| { ui.label(RichText::new(self.lines.len().to_string()).strong().color(TEXT)); }); });
                 if self.dropped_lines > 0 { ui.label(RichText::new(format!("{} retained/paused entries evicted at limit", self.dropped_lines)).size(10.0).color(YELLOW)); }
                 let capture_drops = self.capture_drops.load(Ordering::Relaxed);
