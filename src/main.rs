@@ -368,7 +368,7 @@ fn try_send_line(
     capture_drops: &AtomicU64,
 ) -> Result<(), mpsc::TrySendError<Event>> {
     let result = events.try_send(Event::Line { stream: stream.to_owned(), text });
-    if matches!(result, Err(mpsc::TrySendError::Full(_))) {
+    if matches!(&result, Err(mpsc::TrySendError::Full(_))) {
         capture_drops.fetch_add(1, Ordering::Relaxed);
     }
     result
