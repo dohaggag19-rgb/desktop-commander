@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
 use std::thread;
 use std::time::Duration;
 
@@ -260,7 +260,7 @@ impl eframe::App for ConsoleApp {
                 });
             });
             ui.add_space(10.0);
-            egui::Frame::default().fill(PANEL).stroke(Stroke::new(1.0, Color32::from_rgb(36, 47, 64))).corner_radius(egui::CornerRadius::same(9)).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+            egui::Frame::default().fill(PANEL).stroke(Stroke::new(1.0_f32, Color32::from_rgb(36, 47, 64))).corner_radius(egui::CornerRadius::same(9)).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
                 ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(self.follow).show(ui, |ui| {
                     let visible = self.visible_indices();
                     if visible.is_empty() {
