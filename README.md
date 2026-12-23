@@ -1,8 +1,13 @@
 # Desktop Commander Console
 
-**Current version: 0.2.0**
+**Current version: 0.2.1**
 
 A small native Rust/egui Windows desktop app that turns the text emitted by the Desktop Commander process into a cleaner, searchable activity feed.
+
+## Version 0.2.1
+
+- Pretty-print tool-call arguments as indented JSON instead of a dense single-line blob.
+- Cache lowercase search text per event to reduce repeated string allocations during filtering.
 
 ## Version 0.2.0
 
