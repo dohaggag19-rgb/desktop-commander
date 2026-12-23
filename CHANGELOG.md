@@ -2,12 +2,12 @@
 
 ## 0.2.2
 
-- Drain paused output before newer events on resume to preserve event order.
-- Bound the inter-thread output channel to reduce unbounded memory growth during bursts.
-- Share a single per-frame drain budget between queued and incoming events.
-- Clear paused backlog when clearing the visible feed.
-- Keep raw-event selection aligned as old retained lines are evicted.
-- Add regression tests for terminal escape handling and nested JSON results.
+- Preserve paused-feed order and share one per-frame event-processing budget.
+- Bound event queue capacity, paused backlog, retained history, raw line buffering, and formatted output size.
+- Isolate process output and terminal status by session to prevent stale events after restart.
+- Avoid repeated per-frame filter work by caching transport-noise classification and reusing visible indices.
+- Improve search clearing, copy feedback, process status wording, and command safety guidance.
+- Add regression tests for ANSI handling, JSON formatting, queue pressure, oversized lines, and terminal status delivery.
 
 ## 0.2.1
 
