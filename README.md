@@ -58,7 +58,7 @@ The executable is created at `target/release/desktop-commander-console.exe`.
 1. Launch the application.
 2. Review the configured startup command.
 3. Select **Start** to launch the process.
-4. Use search, pause, and filters to inspect output. The feed is virtualized so only visible rows are rendered.
+4. Use search, pause, and filters to inspect output. Press **Ctrl+F** to focus search and **Esc** to clear the current query. Filter results are cached until the feed or filter settings change. The feed is virtualized so only visible rows are rendered.
 5. Select an event or double-click it to open cleaned source details; the source view removes ANSI control sequences and is bounded to avoid excessive memory use.
 6. Use **Copy visible** for the current filter, **Copy source** for a selected entry, or **Export all** to write the retained feed.
 
