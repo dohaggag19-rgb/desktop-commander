@@ -106,7 +106,7 @@ impl ConsoleApp {
     fn drain_events(&mut self) {
         // Use one per-frame budget across both queues. Drain older paused events first
         // so newly received output can never overtake the backlog on resume.
-        let mut budget = 1_000usize;
+        let mut budget = 300usize;
         if !self.paused {
             while budget > 0 {
                 match self.pending_lines.pop_front() {
@@ -280,12 +280,13 @@ impl eframe::App for ConsoleApp {
                 ui.horizontal(|ui| {
                     if ui.button("Export log").clicked() { self.export(); }
                     if ui.button("Copy visible").clicked() {
-                        if visible_indices.is_empty() {
+                        let current_visible = self.visible_indices();
+                        if current_visible.is_empty() {
                             self.status = "No visible entries to copy.".to_owned();
                         } else {
-                            let text = visible_indices.iter().map(|i| { let l=&self.lines[*i]; format!("{} [{}] [{}] {}", l.time,l.stream,l.severity.label(),l.text) }).collect::<Vec<_>>().join("\n");
+                            let text = current_visible.iter().map(|i| { let l=&self.lines[*i]; format!("{} [{}] [{}] {}", l.time,l.stream,l.severity.label(),l.text) }).collect::<Vec<_>>().join("\n");
                             ctx.copy_text(text);
-                            self.status = format!("Copied {} visible entries.", visible_indices.len());
+                            self.status = format!("Copied {} visible entries.", current_visible.len());
                         }
                     }
                 });
@@ -301,10 +302,15 @@ impl eframe::App for ConsoleApp {
                 let capture_drops = self.capture_drops.load(Ordering::Relaxed);
                 if capture_drops > 0 { ui.label(RichText::new(format!("{} output lines could not be queued", capture_drops)).size(10.0).color(RED)); }
             });
+        // Controls above may change filters or clear history; refresh the snapshot
+        // before drawing the activity panel in this same frame.
+        visible_indices = self.visible_indices();
+        visible_count = visible_indices.len();
 
         egui::TopBottomPanel::bottom("details").resizable(true).default_height(if self.show_details { 165.0_f32 } else { 0.0_f32 }).show_animated(ctx, self.show_details, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("SOURCE LINE").size(10.0).strong().color(MUTED));
+                ui.label(RichText::new("CLEANED SOURCE LINE").size(10.0).strong().color(MUTED))
+                    .on_hover_text("ANSI control sequences are removed and long source lines are truncated for safety.");
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     if ui.button("Close details").clicked() { self.show_details = false; }
                     if ui.button("Copy source").clicked() {
@@ -771,6 +777,7 @@ mod tests {
     fn strips_carriage_returns_and_terminal_sequences() {
         assert_eq!(strip_ansi("first\r\n\u{1b}]0;title\u{7}second"), "first\nsecond");
         assert_eq!(strip_ansi("before\u{1b}]title\u{1b}\\after"), "beforeafter");
+        assert_eq!(strip_ansi("left\u{1b}Pignored payload\u{1b}\\right"), "leftright");
     }
     #[test]
     fn formats_json_without_panicking_on_nested_values() {
