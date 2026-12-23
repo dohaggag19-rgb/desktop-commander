@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1
+
+- Pretty-print MCP tool arguments as indented JSON.
+- Cache searchable event text for faster repeated filtering.
+
 ## 0.2.0
 
 - Improved MCP/JSON-RPC tool-call and result formatting.

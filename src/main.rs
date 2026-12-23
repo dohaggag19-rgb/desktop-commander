@@ -34,7 +34,7 @@ impl Severity {
 }
 
 #[derive(Clone)]
-struct LogLine { time: String, stream: String, severity: Severity, text: String, raw: String }
+struct LogLine { time: String, stream: String, severity: Severity, text: String, raw: String, searchable: String }
 enum Event { Line { stream: String, text: String }, Status(String), Exited(String) }
 enum Control { Stop }
 
@@ -119,16 +119,15 @@ impl ConsoleApp {
         let bounded = truncate_chars(&clean, MAX_LINE_CHARS);
         let (severity, text) = classify_and_format(&bounded, &stream, self.pretty_json);
         if self.lines.len() >= MAX_LINES { self.lines.pop_front(); self.dropped_lines += 1; }
-        self.lines.push_back(LogLine { time: Local::now().format("%H:%M:%S%.3f").to_string(), stream, severity, text, raw: bounded });
+        let searchable = format!("{} {} {}", text.to_lowercase(), bounded.to_lowercase(), stream.to_lowercase());
+        self.lines.push_back(LogLine { time: Local::now().format("%H:%M:%S%.3f").to_string(), stream, severity, text, raw: bounded, searchable });
     }
 
     fn matches(&self, line: &LogLine) -> bool {
         if !self.show_debug && line.severity == Severity::Debug { return false; }
         if !self.show_transport_noise && looks_like_noise(&line.text) { return false; }
-        let q = self.search.trim();
-        q.is_empty() || line.text.to_lowercase().contains(&q.to_lowercase())
-            || line.raw.to_lowercase().contains(&q.to_lowercase())
-            || line.stream.to_lowercase().contains(&q.to_lowercase())
+        let q = self.search.trim().to_lowercase();
+        q.is_empty() || line.searchable.contains(&q)
     }
 
     fn visible_indices(&self) -> Vec<usize> { (0..self.lines.len()).filter(|i| self.matches(&self.lines[*i])).collect() }
@@ -393,8 +392,8 @@ fn format_json_event(value: &Value, stream: &str, pretty_json: bool) -> (Severit
             if method == "tools/call" {
                 if let Some(params) = obj.get("params") {
                     let name = params.get("name").and_then(Value::as_str).unwrap_or("unnamed tool");
-                    let args = params.get("arguments").map(|v| compact_json(v, 420)).unwrap_or_else(|| "{}".to_owned());
-                    return (Severity::Info, format!("Tool call · {name}{id}\nArguments: {args}"));
+                    let args = params.get("arguments").map(|v| pretty_json_bounded(v, 1_000)).unwrap_or_else(|| "{}".to_owned());
+                    return (Severity::Info, format!("Tool call · {name}{id}\nArguments:\n{args}"));
                 }
             }
             let params = obj.get("params").map(|v| format!("  ·  {}", compact_json(v, 280))).unwrap_or_default();
@@ -443,6 +442,11 @@ fn severity_from(level: &str, message: &str, stream: &str) -> Severity {
     }
 }
 
+fn pretty_json_bounded(value: &Value, limit: usize) -> String {
+    let pretty = serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string());
+    truncate_chars(&pretty, limit)
+}
+
 fn compact_json(value: &Value, limit: usize) -> String {
     let mut text = value.to_string();
     if text.chars().count() > limit { text = text.chars().take(limit.saturating_sub(1)).collect::<String>() + "…"; }
@@ -470,6 +474,7 @@ mod tests {
         assert_eq!(severity, Severity::Info);
         assert!(text.contains("Tool call"));
         assert!(text.contains("filesystem.read_file"));
+        assert!(text.contains("\n  \"path\""));
     }
     #[test]
     fn formats_tool_result() {
