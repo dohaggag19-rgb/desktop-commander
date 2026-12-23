@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.2
+
+- Drain paused output before newer events on resume to preserve event order.
+- Bound the inter-thread output channel to reduce unbounded memory growth during bursts.
+- Share a single per-frame drain budget between queued and incoming events.
+- Clear paused backlog when clearing the visible feed.
+- Keep raw-event selection aligned as old retained lines are evicted.
+- Add regression tests for terminal escape handling and nested JSON results.
+
 ## 0.2.1
 
 - Pretty-print MCP tool arguments as indented JSON.
