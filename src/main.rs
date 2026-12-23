@@ -207,9 +207,19 @@ impl ConsoleApp {
 
     fn export(&mut self) {
         let body = self.lines.iter().map(|l| format!("{} [{}] [{}] {}\n", l.time, l.stream, l.severity.label(), l.text)).collect::<String>();
-        let path = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.join("desktop-commander-console.log")))
-            .unwrap_or_else(|| std::path::PathBuf::from("desktop-commander-console.log"));
-        match std::fs::write(&path, body) {
+        let stamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
+        let filename = format!("desktop-commander-console-{stamp}.log");
+        let path = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.join(&filename)))
+            .unwrap_or_else(|| std::path::PathBuf::from(&filename));
+        let header = format!(
+            "# Desktop Commander Console v{APP_VERSION}\n# Exported: {}\n# Retained entries: {}\n# Capture drops: {}\n# Retained/paused evictions: {}\n\n",
+            Local::now().format("%Y-%m-%d %H:%M:%S%.3f %:z"),
+            self.lines.len(),
+            self.capture_drops.load(Ordering::Relaxed),
+            self.dropped_lines
+        );
+        let output = format!("{header}{body}");
+        match std::fs::write(&path, output) {
             Ok(()) => self.status = format!("Log exported: {}", path.display()),
             Err(e) => self.status = format!("Export failed: {e}"),
         }
@@ -222,7 +232,11 @@ impl eframe::App for ConsoleApp {
         // Compute the filtered index once per frame; both the sidebar and feed use it.
         let mut visible_indices = self.visible_indices();
         let mut visible_count = visible_indices.len();
-        ctx.request_repaint_after(Duration::from_millis(100));
+        ctx.request_repaint_after(if self.running {
+            Duration::from_millis(100)
+        } else {
+            Duration::from_millis(500)
+        });
 
         egui::TopBottomPanel::top("header").frame(egui::Frame::default().fill(PANEL).inner_margin(egui::Margin::symmetric(20, 13))).show(ctx, |ui| {
             ui.horizontal(|ui| {
