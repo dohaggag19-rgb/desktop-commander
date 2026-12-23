@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc::{self, Receiver, Sender, SyncSender, TryRecvError}, Arc};
+use std::sync::{mpsc::{self, Receiver, Sender, SyncSender, TryRecvError}, Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -57,6 +57,7 @@ struct ConsoleApp {
     total_received: u64,
     dropped_lines: u64,
     capture_drops: Arc<AtomicU64>,
+    terminal_status: Arc<Mutex<Option<String>>>,
     selected: Option<usize>,
     show_details: bool,
 }
@@ -65,12 +66,13 @@ impl Default for ConsoleApp {
     fn default() -> Self {
         let (events_tx, events_rx) = mpsc::sync_channel(16_000);
         let capture_drops = Arc::new(AtomicU64::new(0));
+        let terminal_status = Arc::new(Mutex::new(None));
         Self {
             events_tx, events_rx, control_tx: None, lines: VecDeque::new(), pending_lines: VecDeque::new(),
             startup_command: "npx.cmd @wonderwhy-er/desktop-commander@latest remote".to_owned(),
             search: String::new(), status: "Ready".to_owned(), running: false, paused: false, follow: true,
             show_debug: false, show_transport_noise: false, pretty_json: true, total_received: 0,
-            dropped_lines: 0, capture_drops, selected: None, show_details: false,
+            dropped_lines: 0, capture_drops, terminal_status, selected: None, show_details: false,
         }
     }
 }
@@ -83,10 +85,12 @@ impl ConsoleApp {
         let (control_tx, control_rx) = mpsc::channel();
         let tx = self.events_tx.clone();
         let capture_drops = Arc::clone(&self.capture_drops);
+        let terminal_status = Arc::clone(&self.terminal_status);
+        if let Ok(mut terminal) = self.terminal_status.lock() { *terminal = None; }
         self.status = "Starting process…".to_owned();
         self.running = true;
         self.control_tx = Some(control_tx);
-        thread::spawn(move || run_agent(command, tx, control_rx, capture_drops));
+        thread::spawn(move || run_agent(command, tx, control_rx, capture_drops, terminal_status));
     }
 
     fn stop(&mut self) {
@@ -125,6 +129,7 @@ impl ConsoleApp {
                 Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
             }
         }
+        self.sync_terminal_status();
     }
 
     fn clear_feed(&mut self) {
@@ -143,6 +148,16 @@ impl ConsoleApp {
                 }
                 Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
             }
+        }
+        self.sync_terminal_status();
+    }
+
+    fn sync_terminal_status(&mut self) {
+        let terminal = self.terminal_status.lock().ok().and_then(|mut status| status.take());
+        if let Some(status) = terminal {
+            self.status = status;
+            self.running = false;
+            self.control_tx = None;
         }
     }
 
@@ -321,7 +336,7 @@ impl eframe::App for ConsoleApp {
     }
 }
 
-fn run_agent(command_line: String, events: SyncSender<Event>, controls: Receiver<Control>, capture_drops: Arc<AtomicU64>) {
+fn run_agent(command_line: String, events: SyncSender<Event>, controls: Receiver<Control>, capture_drops: Arc<AtomicU64>, terminal_status: Arc<Mutex<Option<String>>>) {
     let _ = events.try_send(Event::Status("Launching configured command…".to_owned()));
     #[cfg(target_os = "windows")]
     let child_result = Command::new("cmd.exe").args(["/D", "/S", "/C", command_line.as_str()])
@@ -332,7 +347,7 @@ fn run_agent(command_line: String, events: SyncSender<Event>, controls: Receiver
 
     let mut child = match child_result {
         Ok(child) => child,
-        Err(e) => { let _ = events.try_send(Event::Exited(format!("Could not start process: {e}"))); return; }
+        Err(e) => { finish_agent(&events, &terminal_status, format!("Could not start process: {e}")); return; }
     };
     let _ = events.try_send(Event::Status("Process started; waiting for output…".to_owned()));
     if let Some(stdout) = child.stdout.take() { spawn_reader(stdout, "stdout", events.clone(), Arc::clone(&capture_drops)); }
@@ -340,16 +355,25 @@ fn run_agent(command_line: String, events: SyncSender<Event>, controls: Receiver
 
     loop {
         match controls.try_recv() {
-            Ok(Control::Stop) => { stop_process_tree(&mut child); let _ = events.try_send(Event::Exited("Process stopped by user.".to_owned())); return; }
-            Err(TryRecvError::Disconnected) => { stop_process_tree(&mut child); let _ = events.try_send(Event::Exited("Viewer closed; process stopped.".to_owned())); return; }
+            Ok(Control::Stop) => { stop_process_tree(&mut child); finish_agent(&events, &terminal_status, "Process stopped by user.".to_owned()); return; }
+            Err(TryRecvError::Disconnected) => { stop_process_tree(&mut child); finish_agent(&events, &terminal_status, "Viewer closed; process stopped.".to_owned()); return; }
             Err(TryRecvError::Empty) => {}
         }
         match child.try_wait() {
-            Ok(Some(status)) => { let _ = events.try_send(Event::Exited(format!("Process exited: {status}"))); return; }
+            Ok(Some(status)) => { finish_agent(&events, &terminal_status, format!("Process exited: {status}")); return; }
             Ok(None) => thread::sleep(Duration::from_millis(70)),
-            Err(e) => { let _ = events.try_send(Event::Exited(format!("Could not check process status: {e}"))); return; }
+            Err(e) => { finish_agent(&events, &terminal_status, format!("Could not check process status: {e}")); return; }
         }
     }
+}
+
+fn finish_agent(events: &SyncSender<Event>, terminal_status: &Arc<Mutex<Option<String>>>, status: String) {
+    // The terminal mailbox is independent of the bounded output queue, so a full
+    // log queue cannot leave the UI stuck in the running state after process exit.
+    if let Ok(mut terminal) = terminal_status.lock() {
+        *terminal = Some(status.clone());
+    }
+    let _ = events.try_send(Event::Exited(status));
 }
 
 #[cfg(target_os = "windows")]
