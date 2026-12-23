@@ -391,6 +391,9 @@ fn try_send_line(
     text: String,
     capture_drops: &AtomicU64,
 ) -> Result<(), mpsc::TrySendError<Event>> {
+    // Truncate before enqueueing so oversized lines cannot occupy unbounded space
+    // while waiting in the bounded event queue.
+    let text = truncate_chars(&text, MAX_LINE_CHARS);
     let result = events.try_send(Event::Line { stream: stream.to_owned(), text });
     if matches!(&result, Err(mpsc::TrySendError::Full(_))) {
         capture_drops.fetch_add(1, Ordering::Relaxed);
@@ -591,6 +594,21 @@ mod tests {
         let terminal_status = Arc::new(Mutex::new(None));
         finish_agent(&tx, &terminal_status, "Process exited: success".to_owned());
         assert_eq!(terminal_status.lock().unwrap().as_deref(), Some("Process exited: success"));
+    }
+
+    #[test]
+    fn truncates_oversized_lines_before_queueing() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let dropped = AtomicU64::new(0);
+        let oversized = "x".repeat(MAX_LINE_CHARS + 100);
+        try_send_line(&tx, "stdout", oversized, &dropped).unwrap();
+        match rx.try_recv().unwrap() {
+            Event::Line { text, .. } => {
+                assert_eq!(text.chars().count(), MAX_LINE_CHARS);
+                assert!(text.ends_with('…'));
+            }
+            _ => panic!("expected a line event"),
+        }
     }
 
     #[test]
