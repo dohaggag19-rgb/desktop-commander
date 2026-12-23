@@ -7,7 +7,7 @@
 - Isolate process output and terminal status by session to prevent stale events after restart.
 - Avoid repeated per-frame filter work by caching transport-noise classification and reusing visible indices.
 - Improve search clearing, copy feedback, process status wording, and command safety guidance.
-- Add regression tests for ANSI handling, JSON formatting, queue pressure, oversized lines, and terminal status delivery.
+- Add regression tests for ANSI handling, JSON formatting, queue pressure, oversized lines, session isolation, and terminal status delivery.
 
 ## 0.2.1
 
