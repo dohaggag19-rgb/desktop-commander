@@ -390,12 +390,29 @@ fn format_json_event(value: &Value, stream: &str, pretty_json: bool) -> (Severit
         }
         if let Some(method) = obj.get("method").and_then(Value::as_str) {
             let id = obj.get("id").map(|v| format!(" · id {}", v)).unwrap_or_default();
+            if method == "tools/call" {
+                if let Some(params) = obj.get("params") {
+                    let name = params.get("name").and_then(Value::as_str).unwrap_or("unnamed tool");
+                    let args = params.get("arguments").map(|v| compact_json(v, 420)).unwrap_or_else(|| "{}".to_owned());
+                    return (Severity::Info, format!("Tool call · {name}{id}\nArguments: {args}"));
+                }
+            }
             let params = obj.get("params").map(|v| format!("  ·  {}", compact_json(v, 280))).unwrap_or_default();
-            return (Severity::Info, format!("Tool request · {method}{id}{params}"));
+            return (Severity::Info, format!("Request · {method}{id}{params}"));
         }
         if let Some(result) = obj.get("result") {
             let id = obj.get("id").map(|v| format!(" · id {}", v)).unwrap_or_default();
-            return (Severity::Success, format!("Tool result{id} · {}", compact_json(result, 280)));
+            if let Some(items) = result.get("content").and_then(Value::as_array) {
+                let texts: Vec<String> = items.iter().filter_map(|item| {
+                    if item.get("type").and_then(Value::as_str) == Some("text") {
+                        item.get("text").and_then(Value::as_str).map(str::to_owned)
+                    } else { None }
+                }).collect();
+                if !texts.is_empty() {
+                    return (Severity::Success, format!("Tool result{id}\n{}", truncate_chars(&texts.join("\n"), 700)));
+                }
+            }
+            return (Severity::Success, format!("Tool result{id} · {}", compact_json(result, 420)));
         }
         if let Some(error) = obj.get("error") {
             let id = obj.get("id").map(|v| format!(" · id {}", v)).unwrap_or_default();
