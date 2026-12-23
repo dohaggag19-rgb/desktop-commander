@@ -1,48 +1,52 @@
 # Desktop Commander Console
 
-A native Rust desktop application for viewing Desktop Commander agent output in a readable, searchable activity feed.
+**Current version: 0.2.0**
 
-## Features
+A small native Rust/egui Windows desktop app that turns the text emitted by the Desktop Commander process into a cleaner, searchable activity feed.
 
-- Launch the Remote Desktop Commander agent from the app.
-- Capture standard output and standard error in one readable timeline.
-- Strip ANSI terminal control sequences.
-- Detect common log levels and format simple JSON/MCP log records when possible.
-- Search the visible log, pause/resume updates, clear the view, and export logs to a text file.
-- Dark interface designed for long-running sessions.
+## Version 0.2.0
+
+- More readable MCP/JSON-RPC event labels, including tool names, call IDs, arguments, and text results where present.
+- Optional raw-event details for inspecting the original source line.
+- Bounded feed and pause queue to limit memory use during noisy sessions.
+- ANSI escape-sequence removal and oversized-line truncation.
+- More precise timestamps, visible/retained counters, and improved dark UI.
+- Unit tests for ANSI stripping, JSON-RPC tool calls/results/errors, and long-line handling.
+- CI now runs `cargo check`, `cargo test`, and a Windows release build.
 
 ## Important limitation
 
-This app displays text emitted by the local agent process. Some AI tool calls and their terminal results may travel through the remote MCP service without being printed to the local process output. This viewer cannot show events that the agent does not emit. A future version could integrate with a supported activity API or an MCP proxy if the protocol and authentication flow are available.
+The app can only format events that are emitted to the local process's standard output or standard error. Desktop Commander or its remote transport may keep actual AI tool calls and command results inside the MCP connection without printing them locally. No log viewer can reconstruct events it never receives. If those events are absent, the next step is an authenticated MCP proxy or supported activity API, not more log formatting.
 
 ## Requirements
 
 - Windows 10/11
-- Rust toolchain (stable) to build from source
-- Node.js 22.12+ and npm/npx for the default Remote Desktop Commander launch command
+- Node.js and npm/npx for the default agent command
+- Rust stable only if building from source
 
-## Build
+## Build from source
 
 ```powershell
+cargo test
 cargo build --release
 ```
 
-Run the application:
+The executable is created at `target/release/desktop-commander-console.exe`.
 
-```powershell
-cargo run --release
-```
+## Use
 
-## Usage
+1. Launch the app.
+2. Review the configured agent startup command.
+3. Click **Start** to launch it.
+4. Use search, pause, and filters to inspect the output.
+5. Select an event or double-click it to open raw details.
+6. Export the retained feed when needed.
 
-1. Open Desktop Commander Console.
-2. Review the startup command in the header.
-3. Click **Start agent** to launch `npx @wonderwhy-er/desktop-commander@latest remote`.
-4. Pair/authenticate the agent in the browser if prompted.
-5. Use the search field and pause control to inspect output at your own pace.
-6. Click **Export** to save the currently captured feed as a text file.
+The default command is `npx.cmd @wonderwhy-er/desktop-commander@latest remote`. It is editable in the app. The app launches the configured process and displays its stdout/stderr; it does not grant itself independent access to the AI conversation or intercept remote traffic.
 
-The app does not execute arbitrary commands requested by the AI itself; it only starts the configured agent process and displays that process's output.
+## Versioning
+
+Versions follow semantic versioning. The current source version is defined in `Cargo.toml`. Release tags should use the form `v0.2.0`.
 
 ## License
 
