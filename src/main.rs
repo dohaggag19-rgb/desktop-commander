@@ -10,10 +10,10 @@ use std::thread;
 use std::time::Duration;
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
-const MAX_LINES: usize = 4_000;
-const MAX_PENDING: usize = 2_000;
-const EVENT_QUEUE_CAPACITY: usize = 2_048;
-const MAX_LINE_CHARS: usize = 6_000;
+const MAX_LINES: usize = 2_000;
+const MAX_PENDING: usize = 1_000;
+const EVENT_QUEUE_CAPACITY: usize = 1_024;
+const MAX_LINE_CHARS: usize = 4_000;
 const MAX_LINE_BYTES: usize = MAX_LINE_CHARS * 4;
 const BG: Color32 = Color32::from_rgb(12, 16, 24);
 const PANEL: Color32 = Color32::from_rgb(19, 26, 38);
@@ -274,7 +274,8 @@ impl eframe::App for ConsoleApp {
                     ui.label(RichText::new("Filter").strong().color(TEXT));
                     if !self.search.is_empty() && ui.small_button("Clear").clicked() { self.search.clear(); }
                 });
-                ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search messages…").desired_width(f32::INFINITY));
+                ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search messages…").desired_width(f32::INFINITY))
+                    .on_hover_text("Case-insensitive search across formatted and source text.");
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui.button("Export log").clicked() { self.export(); }
@@ -294,7 +295,7 @@ impl eframe::App for ConsoleApp {
                 ui.label(RichText::new("STATUS").size(10.0).strong().color(MUTED));
                 ui.label(RichText::new(&self.status).size(11.5).color(TEXT));
                 ui.add_space(8.0);
-                ui.horizontal(|ui| { ui.label(RichText::new("Processed lines").color(MUTED)); ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| { ui.label(RichText::new(self.total_received.to_string()).strong().color(TEXT)); }); });
+                ui.horizontal(|ui| { ui.label(RichText::new("Lines received").color(MUTED)); ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| { ui.label(RichText::new(self.total_received.to_string()).strong().color(TEXT)); }); });
                 ui.horizontal(|ui| { ui.label(RichText::new("Retained").color(MUTED)); ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| { ui.label(RichText::new(self.lines.len().to_string()).strong().color(TEXT)); }); });
                 if self.dropped_lines > 0 { ui.label(RichText::new(format!("{} retained/paused entries evicted at limit", self.dropped_lines)).size(10.0).color(YELLOW)); }
                 let capture_drops = self.capture_drops.load(Ordering::Relaxed);
@@ -306,6 +307,14 @@ impl eframe::App for ConsoleApp {
                 ui.label(RichText::new("SOURCE LINE").size(10.0).strong().color(MUTED));
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     if ui.button("Close details").clicked() { self.show_details = false; }
+                    if ui.button("Copy source").clicked() {
+                        if let Some(line) = self.selected.and_then(|index| self.lines.get(index)) {
+                            ctx.copy_text(line.raw.clone());
+                            self.status = "Source line copied.".to_owned();
+                        } else {
+                            self.status = "Select an event first.".to_owned();
+                        }
+                    }
                 });
             });
             ui.separator();
@@ -341,7 +350,7 @@ impl eframe::App for ConsoleApp {
                 } else {
                     // Virtualize the feed: only build widgets for rows currently in view.
                     ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(self.follow)
-                        .show_rows(ui, 23.0, visible_indices.len(), |ui, row_range| {
+                        .show_rows(ui, 30.0, visible_indices.len(), |ui, row_range| {
                             for row in row_range {
                                 let index = visible_indices[row];
                                 let line = &self.lines[index];
@@ -504,8 +513,8 @@ fn strip_ansi(input: &str) -> String {
                 Some(']') => {
                     chars.next();
                     while let Some(c) = chars.next() {
-                        if c == '\\u{7}' { break; }
-                        if c == '\\u{1b}' && chars.peek() == Some(&'\\\\') {
+                        if c == '\u{7}' { break; }
+                        if c == '\u{1b}' && chars.peek() == Some(&'\\') {
                             chars.next();
                             break;
                         }
